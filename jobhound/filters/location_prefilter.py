@@ -36,6 +36,12 @@ def _allowed(location: str, regions: list[str]) -> bool:
     if not regions or not location or re.fullmatch(r"(?:fully\s+)?remote|wfh|work from home", location, re.I):
         return True
     actual = _EXCLUSION_CLAUSE.sub("", location)
+    # "Anywhere in Germany" is not an unrestricted "anywhere". Match the
+    # named region instead. Keep the standalone remote country-code syntax
+    # separate from US state suffixes such as "Indianapolis, IN".
+    actual = re.sub(r"\banywhere\s+(?:in|within|across)\b", "", actual, flags=re.I)
+    if re.fullmatch(r"(?i:remote)\s*(?:[-–—,|]\s*IN|\(IN\))", actual):
+        actual = "India"
     for term in regions:
         name = term.strip().casefold()
         if name == "india" and _INDIA_LOCATION.search(actual):
@@ -88,7 +94,10 @@ def _drop(source: str, raw: dict, policy: LocationPrefilterCfg) -> bool:
         # A broad true flag can include hybrid: retain for downstream checks,
         # without elevating it to evidence of fully remote work.
         return raw["isRemote"] is False
-    if not policy.remote_only or remote_signal(text):
+    # As in the work-arrangement evidence view, a technical noun phrase
+    # (for example "remote sensing") does not describe where the job is.
+    arrangement = re.sub(r"\bremote\s+(?:sensing|control|desktop|access)\b", "", text, flags=re.I)
+    if not policy.remote_only or remote_signal(arrangement):
         return False
     if content:
         # No native workplace flag here. Don't treat generic remote-company
