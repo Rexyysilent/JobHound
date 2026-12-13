@@ -67,7 +67,12 @@ def _drop(source: str, raw: dict, policy: LocationPrefilterCfg) -> bool:
 
     content = ""
     if source == "greenhouse" and isinstance(raw.get("content"), str):
-        content = html_to_text(raw["content"], role_only=True)
+        try:
+            content = html_to_text(raw["content"], role_only=True)
+        except (ValueError, AssertionError):
+            # Preserve an unreadable role/form boundary for the existing
+            # normalization ledger instead of losing the whole source batch.
+            return False
     native = str(raw.get("workplaceType") or "").strip().casefold()
     text = f"{title}\n{location}"
     if (native in {"hybrid", "on-site", "onsite", "on site"}

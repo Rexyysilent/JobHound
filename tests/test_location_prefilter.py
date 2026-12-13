@@ -242,6 +242,21 @@ def test_invalid_native_rows_and_provider_keys_are_not_exclusions(monkeypatch):
     assert result.accounting_ok
 
 
+def test_unclosed_role_markup_is_a_normalization_failure_not_a_batch_failure(monkeypatch):
+    configure(monkeypatch, "greenhouse")
+    monkeypatch.setattr(CONFIG.v55, "enabled", True)
+    rows = [
+        listing("greenhouse", 1, "India", content="<form><select>Remote"),
+        listing("greenhouse", 2, "India", content="This role is fully remote."),
+        listing("greenhouse", 3, "Europe"),
+    ]
+    records, health, calls = fetch("greenhouse", [payload("greenhouse", rows)])
+    result = engine.evaluate_raw(records, as_of=NOW)
+    assert len(calls) == 1 and health["item_count"] == 3
+    assert health["prefiltered_location"] == 1 and result.accounting_ok
+    assert result.counts["normalized_observations"] == result.counts["normalization_failures"] == 1
+
+
 def test_same_bulk_corpus_before_after_counts_known_fit_separately_from_uncertain(monkeypatch):
     """40 synthetic cards; measure normalization workload, not actual job fit."""
     profile = [
