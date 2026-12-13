@@ -315,6 +315,8 @@ def _platform_key(item: EvaluatedJob) -> str | None:
 
 def _run_accounting(result: RunResult) -> str:
     counts = result.counts
+    dropped = counts.get("prefiltered_location", 0)
+    prefix = f" + prefiltered_location {dropped}" if dropped else ""
     rejects = ", ".join(
         f"{name.removeprefix('reject_').replace('_', ' ')} {counts.get(name, 0)}"
         for name in (
@@ -326,7 +328,7 @@ def _run_accounting(result: RunResult) -> str:
     return (
         f"raw {counts['raw_observations']} → normalized "
         f"{counts['normalized_observations']} + failures "
-        f"{counts['normalization_failures']} | canonical "
+        f"{counts['normalization_failures']}{prefix} | canonical "
         f"{counts['canonical_jobs']} + duplicates collapsed "
         f"{counts['duplicate_observations_collapsed']} | primary "
         f"{counts['surface_primary']}, verify {counts['surface_verify']} | "

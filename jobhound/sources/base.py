@@ -39,8 +39,13 @@ class SourceHealth:
     board_results: list[dict] = field(default_factory=list)
     query_results: list[dict] = field(default_factory=list)
 
+    prefiltered_location: int | None = None
+
     def as_dict(self) -> dict:
-        return asdict(self)
+        out = asdict(self)
+        if self.prefiltered_location is None:
+            out.pop("prefiltered_location")
+        return out
 
     def note_stage(self, stage: str, outcome: str, *, count: int = 1) -> None:
         if stage not in self.stages:
@@ -128,4 +133,9 @@ class Source(ABC):
             )
         else:
             log.info("source %s: %d raw items", self.name, len(items))
-        return [{"source": self.name, "raw": item} for item in items]
+        # Keep the captured batch intact for replay and raw-source denominators.
+        # A deliberate exclusion is neither an empty response nor a parse error.
+        from ..filters.location_prefilter import mark_batch
+        records = [{"source": self.name, "raw": item} for item in items]
+        self.health.prefiltered_location = mark_batch(self.name, records)
+        return records

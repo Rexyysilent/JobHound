@@ -131,7 +131,11 @@ async def run_pipeline(limit: int | None = None, only: str | None = None) -> tup
     raw = await ingest_raw(limit, only)
 
     jobs: list[Job] = []
+    dropped = 0
     for rec in raw:
+        if rec.get("_prefiltered_location") is True:
+            dropped += 1
+            continue
         try:
             job = normalize(rec)
         except ValueError as e:
@@ -153,6 +157,7 @@ async def run_pipeline(limit: int | None = None, only: str | None = None) -> tup
     ledger, unaccounted_ids = account_ledger(jobs, len(jobs))
     counts = {
         "raw": len(raw),
+        **({"prefiltered_location": dropped} if dropped else {}),
         "normalized": normalized,
         "deduped": len(jobs),
         **ledger,

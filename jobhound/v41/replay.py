@@ -103,6 +103,8 @@ def write_snapshot(
                     record.get("raw") if isinstance(record.get("raw"), dict) else {}
                 ),
             }
+            if record.get("_prefiltered_location") is True:
+                safe["_prefiltered_location"] = True
             if observation is not None and observation.job is not None:
                 resolution = {
                     "normalized_url": public_url(observation.normalized_url),
@@ -215,7 +217,11 @@ def replay(path: Path | str) -> RunResult:
 
 def _evaluate_v3(raw_records: list[dict]) -> tuple[list, dict]:
     jobs = []
+    dropped = 0
     for record in raw_records:
+        if record.get("_prefiltered_location") is True:
+            dropped += 1
+            continue
         try:
             job = normalize(record)
         except (KeyError, TypeError, ValueError):
@@ -229,6 +235,7 @@ def _evaluate_v3(raw_records: list[dict]) -> tuple[list, dict]:
     ledger, _ = account_ledger(jobs, len(jobs))
     return jobs, {
         "raw": len(raw_records),
+        **({"prefiltered_location": dropped} if dropped else {}),
         "normalized": normalized_count,
         "deduped": len(jobs),
         **ledger,

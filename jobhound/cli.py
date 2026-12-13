@@ -108,7 +108,9 @@ def format_run_summary(counts: dict, new_count: int) -> str:
     unreconciled because rejected_location (372) and rejected_listing_quality
     (43) were omitted — 415 jobs that were accounted for all along.
     """
-    return (f"raw {counts['raw']} → deduped {counts['deduped']} | "
+    dropped = counts.get("prefiltered_location", 0)
+    note = f" (prefiltered_location {dropped})" if dropped else ""
+    return (f"raw {counts['raw']}{note} → deduped {counts['deduped']} | "
             f"surfaced {counts['surfaced']} (new {new_count}) | "
             f"rejected: scam {counts['rejected_scam']}, pay {counts['rejected_pay']}, "
             f"trust {counts['rejected_trust']}, ineligible {counts['rejected_ineligible']}, "
