@@ -550,6 +550,15 @@ def cmd_review_outcomes(args: argparse.Namespace) -> None:
         print(f"Disposable signal receipt: {output / 'signal-receipt.json'}")
 
 
+def cmd_scorecard(args: argparse.Namespace) -> None:
+    from contextlib import closing
+    from .scorecard import render
+    if not 1 <= args.days <= 3650:
+        raise SystemExit("--days must be 1..3650")
+    with closing(Store()) as store:
+        print(render(store, days=args.days))
+
+
 def cmd_feedback(args: argparse.Namespace) -> None:
     if args.feedback_command == "label":
         from .card_feedback import label_digest
@@ -784,6 +793,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_label.add_argument("--digest", type=Path, required=True)
     p_label.add_argument("tokens", nargs="*", help="e.g. a1 s2 n3:dupe (default: stdin)")
 
+    p_report = sub.add_parser("report", help="summarize displayed cards and labels")
+    reports = p_report.add_subparsers(dest="report_command", required=True)
+    p_scorecard = reports.add_parser("scorecard", help="show source and role-lane funnels")
+    p_scorecard.add_argument("--days", type=int, default=7, help="calendar days ending today")
+    p_scorecard.set_defaults(func=cmd_scorecard)
+
     p_trust = sub.add_parser("trust", help="inspect and maintain the trust registry")
     trust_sub = p_trust.add_subparsers(dest="trust_command", required=True)
     p_show = trust_sub.add_parser("show", help="scores; add a platform for the evidence log")
@@ -815,7 +830,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-_COMMANDS = {"run", "replay", "review", "feedback", "trust", "join", "show-rejected", "local"}
+_COMMANDS = {"run", "replay", "review", "feedback", "report", "trust", "join", "show-rejected", "local"}
 
 
 def main(argv: list[str] | None = None) -> None:
