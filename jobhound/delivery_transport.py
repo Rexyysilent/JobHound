@@ -255,6 +255,11 @@ def render_job_summary(ledger, *, carded_here, card_states):
 
 
 class DigestTransport:
+    # The isolated delivery trial binds a pre-existing transport via __new__
+    # so its read-only preview never runs schema initialization.
+    feedback = None
+    weekly = ""
+
     def __init__(self, outbox, *, feedback=None, weekly=""):
         self.box, self.conn = outbox, outbox.conn
         self.feedback, self.weekly = feedback, weekly
