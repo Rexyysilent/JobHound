@@ -22,6 +22,17 @@ sources:
 email_ingest:
   enabled: false
   sender_platform_map: {}
+# Lightweight labels (separate from reviewed outcomes). All automatic paths off.
+scorecard:
+  enabled: false             # code and measure file/notification cards without IMAP
+  weekly_in_digest: false    # previous seven complete days, appended on Sunday
+feedback_reply:
+  enabled: false             # also enables card measurement; uses email_ingest.host
+  folder: INBOX
+feedback:
+  card_events: {}            # opt-in logging only; keep existing feedback.events
+  # Example: replace the empty mapping above when those events are configured:
+  # card_events: {"n:scam": scam_confirmed, i: interview_ok, p: paid_on_time}
 digest:
   channels: []
   join_nudges: 0

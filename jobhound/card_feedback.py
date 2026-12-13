@@ -274,12 +274,15 @@ def label_digest(path: Path, tokens: list[str]) -> None:
         return
     for index, (heading, card) in enumerate(entries, 1):
         print(f"{index}. {heading}\n   {card.url}")
-    if tokens:
-        answer = " ".join(tokens)
-    elif sys.stdin.isatty():
-        answer = input("Labels (e.g. a1 s2 n3:pay), or Enter to cancel: ")
-    else:
-        answer = sys.stdin.read()
+    try:
+        if tokens:
+            answer = " ".join(tokens)
+        elif sys.stdin.isatty():
+            answer = input("Labels (e.g. a1 s2 n3:pay), or Enter to cancel: ")
+        else:
+            answer = sys.stdin.read()
+    except (EOFError, OSError):
+        return
     if not answer.strip():
         return
     with closing(Store()) as store:

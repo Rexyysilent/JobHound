@@ -118,7 +118,7 @@ def summarize(store: Store, *, days: int, end: date) -> dict:
             for action, reason in actions[key]:
                 if action == "n":
                     row["not_fit_" + reason] += 1
-    return {"sources": dict(sources), "lanes": dict(lanes), "total": total}
+    return {"sources": dict(sources), "lanes": dict(lanes), "total": total, "runs": len(known)}
 
 
 def _reasons(row, prefix):
@@ -178,16 +178,18 @@ def _recorded(store, start, end):
 def render(store: Store, *, days=7, end=None) -> str:
     end = end or date.today()
     values = summarize(store, days=days, end=end)
-    lines = [
-        f"Scorecard {end - timedelta(days=days - 1)} to {end} (digest dates)",
-        "raw -> surfaced -> displayed -> acted (a) -> reply (r or i) -> paid (p)",
-        _line("Total", values["total"]),
-    ]
+    start = end - timedelta(days=days - 1)
+    lines = [f"Scorecard {start} to {end} (digest dates)"]
+    if not values["runs"] and not values["total"]["displayed"]:
+        lines.append("No measured digests in this window. Rates: n/a. Enable scorecard.enabled or label a file.")
+        return "\n".join([*lines, *_recorded(store, start, end)])
+    lines.extend(["raw -> surfaced -> displayed -> acted (a) -> reply (r or i) -> paid (p)",
+                  _line("Total", values["total"])])
     for key, title in (("sources", "By source"), ("lanes", "By role lane (can overlap)")):
         lines.append(title)
         for name, row in sorted(values[key].items(), key=lambda pair: (-pair[1]["acted"], pair[0])):
             lines.append(_line(name, row))
-    lines.extend(_recorded(store, end - timedelta(days=days - 1), end))
+    lines.extend(_recorded(store, start, end))
     lines.append("Unique cards per run. Later labels count toward the original digest; "
                  "n/a = missing history or no denominator. Labels are self-reported.")
     return "\n".join(lines)

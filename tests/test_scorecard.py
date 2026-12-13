@@ -133,6 +133,19 @@ def test_late_conversion_is_visible_this_week_without_borrowing_old_displays(db)
     assert "100.0%" not in text
 
 
+def test_incomplete_history_and_non_application_signals_do_not_invent_a_rate(db):
+    from jobhound.card_feedback import Card, CardFeedback
+    from jobhound.scorecard import render, summarize
+    day = date(2026, 2, 8)
+    assert "No measured digests" in render(db, end=day)
+    feedback = CardFeedback(db)
+    digest_id = feedback.show("outside-history", day, [Card("one", "https://example.org/o")])
+    feedback.label(digest_id, "s1 d1 n1 r1 i1 p1")
+    counts = summarize(db, days=7, end=day)["total"]
+    assert (counts["acted"], counts["reply"], counts["paid"]) == (0, 1, 1)
+    assert "act 0.0% | per 100 raw n/a" in render(db, end=day)
+
+
 def test_sunday_appendix_is_opt_in_and_uses_completed_days(db, monkeypatch):
     from jobhound.scorecard import weekly
     sunday = date(2026, 2, 8)

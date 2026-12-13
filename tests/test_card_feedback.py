@@ -138,6 +138,20 @@ def test_plain_feedback_cli_remains_compatible_and_table_is_lazy(db):
         cli.main(["feedback"])
 
 
+def test_no_input_lists_without_recording(db, monkeypatch, capsys):
+    class NoInput:
+        def isatty(self):
+            return False
+
+        def read(self):
+            raise OSError("closed stream")
+
+    monkeypatch.setattr("sys.stdin", NoInput())
+    cli.main(["feedback", "label", "--digest", str(OLD)])
+    assert "1. VERIFY" in capsys.readouterr().out
+    assert db.conn.execute("SELECT 1 FROM sqlite_master WHERE name='card_feedback'").fetchone() is None
+
+
 def test_bad_dates_and_missing_codes_never_shift_numbers(tmp_path, db):
     path = tmp_path / "digest_20260230.md"
     path.write_text(OLD.read_text(encoding="utf-8"), encoding="utf-8")
