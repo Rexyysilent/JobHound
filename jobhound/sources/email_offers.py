@@ -21,6 +21,7 @@ NOTE: like the rest of the pipeline, a --dry-run still marks UIDs processed.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 import email
 import email.policy
 import email.utils
@@ -242,6 +243,15 @@ def offer_from_message(msg, mapping: dict[str, str], *, require_auth: bool,
 
 # --------------------------------------------------------------- IMAP source
 
+@contextmanager
+def read_mailbox(host: str, *, timeout: int | None = None):
+    """Open the configured IMAP account with verified TLS and paired credentials."""
+    options = {"timeout": timeout} if timeout is not None else {}
+    with imaplib.IMAP4_SSL(host, ssl_context=ssl.create_default_context(), **options) as imap:
+        imap.login(settings.imap_user_effective, settings.imap_password_effective)
+        yield imap
+
+
 class EmailOffersSource(Source):
     name = "email_offers"
 
@@ -266,8 +276,7 @@ class EmailOffersSource(Source):
         try:
             # imaplib's default context verifies neither the certificate nor
             # the hostname, and login sends the mailbox app password.
-            with imaplib.IMAP4_SSL(cfg.host, ssl_context=ssl.create_default_context()) as imap:
-                imap.login(settings.imap_user_effective, settings.imap_password_effective)
+            with read_mailbox(cfg.host) as imap:
                 typ, _ = imap.select(f'"{cfg.folder}"', readonly=True)
                 if typ != "OK":
                     log.warning(

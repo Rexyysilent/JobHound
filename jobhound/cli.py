@@ -448,6 +448,12 @@ def cmd_run(args: argparse.Namespace) -> None:
             'use review capture/replay to inspect it safely.'
         )
     engine = args.engine or CONFIG.engine.active
+    if (CONFIG.feedback_reply.enabled and not args.dry_run and not args.full_preview
+            and engine in {"v3", "v4.1", "v4.2"}
+            and (not CONFIG.delivery.enabled or
+                 (CONFIG.v55.enabled and CONFIG.delivery.production_approved))):
+        from .feedback_replies import ingest_replies
+        print(ingest_replies().summary())
     if engine == "v3":
         _cmd_run_v3(args)
         return
@@ -548,6 +554,15 @@ def cmd_feedback(args: argparse.Namespace) -> None:
     if args.feedback_command == "label":
         from .card_feedback import label_digest
         return label_digest(args.digest, args.tokens)
+    if args.feedback_command == "ingest-replies":
+        if not CONFIG.feedback_reply.enabled:
+            raise SystemExit("Enable feedback_reply.enabled to read digest replies.")
+        from .feedback_replies import ingest_replies
+        stats = ingest_replies()
+        print(stats.summary())
+        if stats.errors:
+            raise SystemExit(1)
+        return
     if not args.event:
         raise SystemExit("feedback requires --event or a subcommand")
     try:
@@ -764,6 +779,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fb.add_argument("--note", type=str, default=None, help="free-text note for the evidence log")
     p_fb.set_defaults(func=cmd_feedback)
     labels = p_fb.add_subparsers(dest="feedback_command")
+    labels.add_parser("ingest-replies", help="read authenticated replies to coded digest emails")
     p_label = labels.add_parser("label", help="number and label cards in a saved digest")
     p_label.add_argument("--digest", type=Path, required=True)
     p_label.add_argument("tokens", nargs="*", help="e.g. a1 s2 n3:dupe (default: stdin)")

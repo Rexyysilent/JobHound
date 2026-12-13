@@ -1,0 +1,13 @@
+From: Owner <owner@example.org>
+To: digest@example.org
+Subject: Re: JobHound — 1 job card, Sun 8 Feb 2026
+In-Reply-To: <short@example.org>
+References: <earlier@example.org> <short@example.org>
+Authentication-Results: mx.google.com; dmarc=pass header.from=example.org
+Content-Type: text/plain; charset=utf-8
+
+A1 s1, i1,p1:25 unexpected-private-text
+
+On Sunday, JobHound wrote:
+> n1:scam
+> https://example.org/private
