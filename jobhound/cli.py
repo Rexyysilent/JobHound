@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, closing, nullcontext
 import logging
 from pathlib import Path
 import time
@@ -118,8 +118,26 @@ def format_run_summary(counts: dict, new_count: int) -> str:
             f"unaccounted {counts['unaccounted']}")
 
 
+def _send_file(notifier, channel, text, feedback, run_id):
+    if feedback is None or channel != "email":
+        return asyncio.run(notifier.send(text))
+    from .card_feedback import digest_key
+    from .notify.email import digest_message_id
+    digest_id = digest_key("file", run_id)
+    message_id = digest_message_id(digest_id)
+    sent = asyncio.run(notifier.send(text, message_id=message_id))
+    if sent:
+        feedback.email_sent(digest_id, message_id)
+    return sent
+
+
 def _cmd_run_v3(args: argparse.Namespace) -> None:
-    jobs, counts = asyncio.run(run_pipeline(limit=args.limit, only=args.source))
+    from collections import Counter
+    from datetime import date
+    import uuid
+    feedback = getattr(args, "card_feedback", None)
+    raw_sources = Counter() if feedback else None
+    jobs, counts = asyncio.run(run_pipeline(limit=args.limit, only=args.source, raw_sources=raw_sources))
 
     # Persist everything; a job is "new" if unseen before this run's upsert.
     store = Store()
@@ -135,9 +153,20 @@ def _cmd_run_v3(args: argparse.Namespace) -> None:
 
     summary = format_run_summary(counts, len(new_surfaced))
 
+    cards = [] if feedback else None
     digest = build_digest(new_surfaced, summary=summary, top_n=CONFIG.digest.top_n_per_group,
-                          alerts=alerts, appendix=appendix)
+                          alerts=alerts, appendix=appendix, cards=cards)
+    run_id = None
+    if feedback:
+        from .card_feedback import digest_key, finish_digest
+        from .scorecard import account_v3, weekly
+        day, run_id = date.today(), uuid.uuid4().hex
+        digest = finish_digest(digest, weekly=weekly(feedback.store, day),
+                               digest_id=digest_key("file", run_id) if cards else None)
     path = write_digest_file(digest)
+    if feedback:
+        feedback.show(run_id, day, cards)
+        account_v3(feedback.store, jobs, raw_sources, cards, day, run_id)
 
     print("\n" + summary)
     print(f"Digest written: {path}")
@@ -160,7 +189,7 @@ def _cmd_run_v3(args: argparse.Namespace) -> None:
         if not notifier.ready:
             print(f"{name.capitalize()} not configured (.env) — no {name} push sent.")
             continue
-        ok = asyncio.run(notifier.send(digest))
+        ok = _send_file(notifier, name, digest, feedback, run_id)
         print(f"{name.capitalize()} push: " + ("sent ✅" if ok else "FAILED ❌"))
 
 
@@ -316,15 +345,31 @@ def _run_v41_scoped(args: argparse.Namespace) -> None:
     alerts, appendix = _maintenance(maintenance_store)
     maintenance_store.close()
 
+    feedback = getattr(args, "card_feedback", None)
+    cards = [] if feedback else None
     digest_build = build_v41_digest(
         result,
+        cards=cards,
         items=notifiable,
         include_all=args.full_preview,
         alerts=alerts,
         appendix=appendix,
     )
-    date_stamp = result.metadata.as_of.astimezone().strftime("%Y%m%d")
+    day = result.metadata.as_of.astimezone().date()
+    date_stamp = day.strftime("%Y%m%d")
+    weekly_text = ""
+    if feedback and digest_build.accounting_ok:
+        from .card_feedback import digest_key, finish_digest
+        from .scorecard import account_run, weekly
+        weekly_text = weekly(feedback.store, day)
+        digest_build.text = finish_digest(
+            digest_build.text, weekly=weekly_text,
+            digest_id=digest_key("file", result.metadata.run_id) if cards else None,
+        )
     path = write_v41_digest(digest_build.text, date_stamp=date_stamp)
+    if feedback and digest_build.accounting_ok:
+        feedback.show(result.metadata.run_id, day, cards)
+        account_run(feedback.store, result, cards, day)
 
     print("\n" + digest_build.text)
     print(f"Digest written: {path}")
@@ -397,7 +442,7 @@ def _run_v41_scoped(args: argparse.Namespace) -> None:
 
     if durable_delivery:
         from .delivery_transport import DigestTransport, deliver_destination
-        transport = DigestTransport(v41_store.delivery)
+        transport = DigestTransport(v41_store.delivery, feedback=feedback, weekly=weekly_text)
         attempted = 0
         # Each destination is delivered on its own, so one failing channel's
         # backlog cannot delay another channel's digest.
@@ -430,7 +475,7 @@ def _run_v41_scoped(args: argparse.Namespace) -> None:
         if not notifier.ready:
             print(f"{name.capitalize()} not configured (.env) — no {name} push sent.")
             continue
-        ok = asyncio.run(notifier.send(digest_build.text))
+        ok = _send_file(notifier, name, digest_build.text, feedback, result.metadata.run_id)
         v41_store.mark_notified(
             result.metadata.run_id,
             digest_build.displayed,
@@ -448,18 +493,19 @@ def cmd_run(args: argparse.Namespace) -> None:
             'use review capture/replay to inspect it safely.'
         )
     engine = args.engine or CONFIG.engine.active
-    if (CONFIG.feedback_reply.enabled and not args.dry_run and not args.full_preview
-            and engine in {"v3", "v4.1", "v4.2"}
-            and (not CONFIG.delivery.enabled or
-                 (CONFIG.v55.enabled and CONFIG.delivery.production_approved))):
+    if engine not in {"v3", "v4.1", "v4.2"}:
+        raise SystemExit(f"unknown engine {engine!r}; choose v3 or v4.2")
+    runner = _cmd_run_v3 if engine == "v3" else _run_v41
+    from .card_feedback import CardFeedback, enabled
+    if (not enabled() or args.dry_run or args.full_preview
+            or (CONFIG.delivery.enabled and not (CONFIG.v55.enabled and CONFIG.delivery.production_approved))):
+        return runner(args)
+    if CONFIG.feedback_reply.enabled:
         from .feedback_replies import ingest_replies
         print(ingest_replies().summary())
-    if engine == "v3":
-        _cmd_run_v3(args)
-        return
-    if engine not in {"v4.1", "v4.2"}:
-        raise SystemExit(f"unknown engine {engine!r}; choose v3 or v4.2")
-    _run_v41(args)
+    with closing(Store()) as store:
+        args.card_feedback = CardFeedback(store)
+        return runner(args)
 
 
 def cmd_replay(args: argparse.Namespace) -> None:
@@ -551,7 +597,6 @@ def cmd_review_outcomes(args: argparse.Namespace) -> None:
 
 
 def cmd_scorecard(args: argparse.Namespace) -> None:
-    from contextlib import closing
     from .scorecard import render
     if not 1 <= args.days <= 3650:
         raise SystemExit("--days must be 1..3650")

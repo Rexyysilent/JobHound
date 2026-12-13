@@ -619,6 +619,8 @@ def stage_delivery_run(outbox, result, destinations, *, now, card_cap, status_ca
         raise ValueError('restore the pre-handoff review database before returning to legacy delivery')
     from .v41.digest import build_digest, release_order_key
     from .v41.provenance import sanitize_payload
+    from .card_feedback import discovery_source, enabled as feedback_enabled
+    credit_source = feedback_enabled()
     if not outbox.conn.in_transaction:
         raise RuntimeError('run and delivery must share a transaction')
     for cap in (card_cap, status_cap):
@@ -642,6 +644,8 @@ def stage_delivery_run(outbox, result, destinations, *, now, card_cap, status_ca
     for item in result.evaluated:
         identity = item.canonical.canonical_id
         row = sanitize_payload(evaluated_row(item))
+        if credit_source:
+            row["discovery_source"] = discovery_source(item)
         rows[identity] = row
         revisions[identity] = outbox.revise(identity,material_projection(row),policy,
                                            run_id=result.metadata.run_id,as_of=as_of,now=now)

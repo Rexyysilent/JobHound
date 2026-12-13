@@ -395,6 +395,14 @@ def _source_health_alerts(
     return alerts
 
 
+def _coded(entry, item, cards):
+    if cards is None:
+        return entry
+    from ..card_feedback import Card, code_entry
+    cards.append(Card.from_item(item))
+    return code_entry(entry, len(cards))
+
+
 def build_digest(
     result: RunResult,
     *,
@@ -406,12 +414,13 @@ def build_digest(
     top_n: int | None = None,
     per_company_cap: int | None = None,
     per_platform_cap: int | None = None,
+    cards: list | None = None,
 ) -> DigestBuild:
     """Render notification candidates or a full inspection preview."""
     if result.metadata.engine_version == 'v5.0.0-rc1':
         return _build_release_digest(result, items=items, include_all=include_all,
             top_n=top_n, per_company_cap=per_company_cap,
-            per_platform_cap=per_platform_cap, alerts=alerts)
+            per_platform_cap=per_platform_cap, alerts=alerts, cards=cards)
     surfaced = [
         item for item in result.evaluated
         if item.decision.action_band != ActionBand.REJECT
@@ -611,11 +620,8 @@ def build_digest(
             f"{label} ({len(shown)} shown / {eligible_count} eligible{suffix})"
         )
         for item in shown:
-            lines.append(_entry(
-                item,
-                show_transition=not include_all,
-                show_priority_debug=include_all,
-            ))
+            entry = _entry(item, show_transition=not include_all, show_priority_debug=include_all)
+            lines.append(_coded(entry, item, cards))
         lines.append("")
 
     if not displayed:
@@ -693,7 +699,7 @@ def release_order_key(row):
     return (0 if row.decision.action_band == ActionBand.PRIMARY else 1, *row.decision.priority_key.sort_tuple)
 
 
-def _build_release_digest(result, *, items, include_all, top_n, per_company_cap, per_platform_cap, alerts):
+def _build_release_digest(result, *, items, include_all, top_n, per_company_cap, per_platform_cap, alerts, cards=None):
     surfaced = [row for row in result.evaluated if row.decision.action_band != ActionBand.REJECT]
     requested_ids = {row.canonical.canonical_id for row in items} if items is not None else None
     counts = dict(surface_total=len(surfaced), displayed=0, hidden_company_cap=0,
@@ -736,7 +742,8 @@ def _build_release_digest(result, *, items, include_all, top_n, per_company_cap,
     if equation != len(surfaced):
         errors.append('presentation_accounting_equation')
     health = _source_health_alerts(result)
-    lines = [f"JobHound V5 release preview — {result.metadata.as_of.date().isoformat()}", '']
+    stamp = result.metadata.as_of if cards is None else result.metadata.as_of.astimezone()
+    lines = [f"JobHound V5 release preview — {stamp.date().isoformat()}", '']
     if not counts['displayed_primary']:
         lines.extend(['No new verified actions today.', ''])
     if health:
@@ -751,7 +758,7 @@ def _build_release_digest(result, *, items, include_all, top_n, per_company_cap,
         for band, title in ((ActionBand.PRIMARY, 'Apply / act first'), (ActionBand.VERIFY, 'Worth a bounded check')):
             rows = [row for row in shown if row.decision.action_band == band]
             if rows:
-                lines.extend([title, '', *[_release_entry(row) for row in rows], ''])
+                lines.extend([title, '', *[_coded(_release_entry(row), row, cards) for row in rows], ''])
     lines.extend(['Audit accounting:', _run_accounting(result),
         f"Presentation: {counts}",
         f"Decision ledger: {'PASS' if result.accounting_ok else 'FAIL'}; presentation ledger: {'PASS' if not errors else 'FAIL'}",

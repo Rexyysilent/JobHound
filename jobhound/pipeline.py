@@ -127,8 +127,11 @@ async def ingest_raw(limit: int | None, only: str | None) -> list[dict]:
     return records
 
 
-async def run_pipeline(limit: int | None = None, only: str | None = None) -> tuple[list[Job], dict]:
+async def run_pipeline(limit: int | None = None, only: str | None = None, *,
+                       raw_sources=None) -> tuple[list[Job], dict]:
     raw = await ingest_raw(limit, only)
+    if raw_sources is not None:
+        raw_sources.update(str(rec.get("source") or "unknown") for rec in raw)
 
     jobs: list[Job] = []
     for rec in raw:

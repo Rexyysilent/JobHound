@@ -39,6 +39,10 @@ def _subject_day(subject: str) -> date | None:
         return None
 
 
+class _PendingReceipt(Exception):
+    """Do not consume an authenticated reply until the receipt is resolved."""
+
+
 def match_digest(feedback: CardFeedback, msg) -> str | None:
     """Prefer the direct parent, then the nearest ancestor. Never guess on a tie."""
     query = ("SELECT DISTINCT digest_id FROM card_feedback WHERE visible AND "
@@ -50,6 +54,10 @@ def match_digest(feedback: CardFeedback, msg) -> str | None:
             rows = feedback.conn.execute(query + "message_id=?", (message_id,)).fetchall()
             if rows:
                 return rows[0][0] if len(rows) == 1 else None
+            if feedback.conn.execute(
+                "SELECT 1 FROM card_feedback WHERE message_id=? AND NOT visible LIMIT 1", (message_id,)
+            ).fetchone():
+                raise _PendingReceipt
             if message_id.endswith("@jobhound.local>"):
                 # Do not relabel the wrong card from an older thread or date.
                 return None
@@ -87,7 +95,10 @@ def process_reply(feedback: CardFeedback, raw: bytes, uid: str) -> LabelResult:
             and not re.match(r"(?i)^\s*fw(?:d)?\s*:", str(msg.get("Subject", "")))
             and _sender_authenticated(msg, sender.rsplit("@", 1)[1],
                                       CONFIG.email_ingest.trusted_authserv_ids)):
-        digest_id = match_digest(feedback, msg)
+        try:
+            digest_id = match_digest(feedback, msg)
+        except _PendingReceipt:
+            return LabelResult()
         if digest_id:
             return feedback.label(digest_id, _top_reply(msg), origin="reply", uid=uid)
     feedback.store.mark_email_uid(uid)

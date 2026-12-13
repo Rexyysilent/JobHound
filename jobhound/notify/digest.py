@@ -129,7 +129,8 @@ def cap_per_company(jobs_sorted_by_ev: list[Job], n: int = 2) -> tuple[list[Job]
 def build_digest(jobs: list[Job], summary: str = "", top_n: int = 15,
                  alerts: list[str] | None = None,
                  appendix: str | None = None,
-                 per_company_cap: int | None = None) -> str:
+                 per_company_cap: int | None = None,
+                 cards: list | None = None) -> str:
     buckets: dict[str, list[Job]] = {k: [] for k, _ in GROUPS}
     for job in jobs:
         buckets[_group_of(job)].append(job)
@@ -173,7 +174,12 @@ def build_digest(jobs: list[Job], summary: str = "", top_n: int = 15,
                 top_n_hidden += 1
         lines.append(f"{label} ({len(group)})")
         for job in shown:
-            lines.append(_entry(job))
+            entry = _entry(job)
+            if cards is not None:
+                from ..card_feedback import Card, code_entry
+                cards.append(Card(job.id, job.url, job.source, (key,), "surfaced", job.platform_key))
+                entry = code_entry(entry, len(cards))
+            lines.append(entry)
         for company, hidden_count in company_hidden.items():
             lines.append(f"  +{hidden_count} more from {company}")
         if top_n_hidden > 0:

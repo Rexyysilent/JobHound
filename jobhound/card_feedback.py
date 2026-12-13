@@ -99,8 +99,16 @@ def footer(digest_id: str) -> str:
     return f"{mode}: aN applied (J1 → a1), {_FOOTER} [digest:{digest_id}]"
 
 
-def _key(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()[:24]
+def digest_key(channel: str, identity: str) -> str:
+    return hashlib.sha256(f"{channel}:{identity}".encode()).hexdigest()[:24]
+
+
+def finish_digest(body: str, *, weekly: str, digest_id: str | None) -> str:
+    if weekly:
+        body = body.rstrip() + "\n\n" + weekly + "\n"
+    if digest_id:
+        body = body.rstrip() + "\n\n" + footer(digest_id) + "\n"
+    return body
 
 
 # Display bindings and actions share one table. The same card may have a
@@ -143,7 +151,7 @@ class CardFeedback:
             # An old digest has no run identifier. Preserve URL identity even
             # if a copy of the same day's file was subsequently rearranged.
             identity += json.dumps([card.url for card in cards])
-        digest_id = _key(f"{channel}:{identity}")
+        digest_id = digest_key(channel, identity)
         with transaction(self.conn):
             for index, card in enumerate(cards, 1):
                 code = f"J{index}"

@@ -26,6 +26,10 @@ _HOST = "smtp.gmail.com"
 _PORT = 465  # implicit TLS; STARTTLS on 587 is the fallback if 465 is filtered
 
 
+def digest_message_id(delivery_key: str) -> str:
+    return f"<jobhound.{hashlib.sha256(delivery_key.encode()).hexdigest()}@jobhound.local>"
+
+
 def build_message(text: str, sender: str, to: str) -> EmailMessage:
     """First digest line becomes the subject; the whole text is the body."""
     msg = EmailMessage()
@@ -61,7 +65,7 @@ class EmailNotifier(Notifier):
         self.destination
         key = hashlib.sha256(delivery_key.encode()).hexdigest()
         msg = build_message(text, self.user, self.to)
-        msg['Message-ID'] = f'<jobhound.{key}@jobhound.local>'
+        msg['Message-ID'] = digest_message_id(delivery_key)
         smtp = None
         sending = False
         try:
@@ -112,19 +116,24 @@ class EmailNotifier(Notifier):
             smtp.login(self.user, self.password)
             smtp.send_message(msg)
 
-    async def send(self, text: str) -> bool:
+    async def send(self, text: str, *, message_id: str | None = None) -> bool:
         from ..run_context import deny_review_side_effect
         deny_review_side_effect('email delivery')
         if not self.ready:
             log.warning("email not configured (EMAIL_SMTP_USER/EMAIL_APP_PASSWORD) — skipping send")
             return False
         msg = build_message(text, sender=self.user, to=self.to)
+        if message_id:
+            msg["Message-ID"] = message_id
         try:
             await asyncio.to_thread(self._send_sync, msg)
         except (smtplib.SMTPException, OSError) as e:
             # Same contract as telegram: delivery failure never crashes the run —
             # the digest file is already on disk.
-            log.error("email send failed: %s", e)
+            log.error("email send failed: %s", type(e).__name__ if message_id else e)
             return False
-        log.info("email digest sent to %s", self.to)
+        if message_id:
+            log.info("email digest sent")
+        else:
+            log.info("email digest sent to %s", self.to)
         return True

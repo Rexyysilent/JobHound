@@ -71,6 +71,17 @@ def test_unknown_local_parent_and_unrelated_subject_do_not_route_to_an_older_car
     assert match_digest(feedback, reply(parent="<short@example.org>", subject="New subject"))
 
 
+def test_reply_while_receipt_is_pending_waits_for_acceptance(feedback):
+    from jobhound.feedback_replies import process_reply
+    feedback.conn.execute("UPDATE card_feedback SET visible=0")
+    feedback.conn.commit()
+    assert process_reply(feedback, REPLY, "pending").added == 0
+    assert not feedback.store.email_uid_seen("pending")
+    feedback.accept("one")
+    assert process_reply(feedback, REPLY, "pending").added == 4
+    assert feedback.store.email_uid_seen("pending")
+
+
 def test_sender_auth_quote_boundaries_and_unknown_tokens(feedback):
     from jobhound.feedback_replies import process_reply
     raw = REPLY.replace(b"> n1:scam", b"n1:scam")
