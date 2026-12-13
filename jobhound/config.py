@@ -219,6 +219,17 @@ class FeedbackCfg(BaseModel):
     positive_scale: float = 1.0
     diminishing_factor: float = 0.7
     events: dict[str, dict[str, float]] = Field(default_factory=dict)
+    card_events: dict[str, str] = Field(default_factory=dict)
+
+
+class FeedbackReplyCfg(BaseModel):
+    enabled: bool = False
+    folder: str = "INBOX"
+
+
+class ScorecardCfg(BaseModel):
+    enabled: bool = False  # file/CLI labels with no mailbox access
+    weekly_in_digest: bool = False
 
 
 class RankingCfg(BaseModel):
@@ -381,6 +392,8 @@ class Config(BaseModel):
     region: RegionCfg = RegionCfg()
     trust: TrustCfg = TrustCfg()
     feedback: FeedbackCfg = FeedbackCfg()
+    feedback_reply: FeedbackReplyCfg = FeedbackReplyCfg()
+    scorecard: ScorecardCfg = ScorecardCfg()
     incidents: IncidentsCfg = IncidentsCfg()
     report: ReportCfg = ReportCfg()
     ranking: RankingCfg = RankingCfg()

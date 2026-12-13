@@ -545,6 +545,11 @@ def cmd_review_outcomes(args: argparse.Namespace) -> None:
 
 
 def cmd_feedback(args: argparse.Namespace) -> None:
+    if args.feedback_command == "label":
+        from .card_feedback import label_digest
+        return label_digest(args.digest, args.tokens)
+    if not args.event:
+        raise SystemExit("feedback requires --event or a subcommand")
     try:
         deltas = event_deltas(args.event)  # fail fast on unknown events, before any writes
     except ValueError as e:
@@ -753,11 +758,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_fb = sub.add_parser("feedback", help="record an operator outcome (class-1 evidence)")
     p_fb.add_argument("--platform", type=str, default=None, help="platform_key from the registry")
     p_fb.add_argument("--job", type=str, default=None, help="job id from the DB (resolves platform)")
-    p_fb.add_argument("--event", type=str, required=True,
+    p_fb.add_argument("--event", type=str,
                       help="event from config feedback.events (e.g. paid_on_time)")
     p_fb.add_argument("--amount", type=float, default=None, help="payout amount, for the log")
     p_fb.add_argument("--note", type=str, default=None, help="free-text note for the evidence log")
     p_fb.set_defaults(func=cmd_feedback)
+    labels = p_fb.add_subparsers(dest="feedback_command")
+    p_label = labels.add_parser("label", help="number and label cards in a saved digest")
+    p_label.add_argument("--digest", type=Path, required=True)
+    p_label.add_argument("tokens", nargs="*", help="e.g. a1 s2 n3:dupe (default: stdin)")
 
     p_trust = sub.add_parser("trust", help="inspect and maintain the trust registry")
     trust_sub = p_trust.add_subparsers(dest="trust_command", required=True)

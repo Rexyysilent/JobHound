@@ -138,14 +138,15 @@ class Store:
 
     def add_feedback(self, event: str, platform_key: str | None = None,
                      job_id: str | None = None, amount: float | None = None,
-                     note: str | None = None) -> None:
+                     note: str | None = None, *, commit: bool = True) -> None:
         self.conn.execute(
             "INSERT INTO feedback_events (ts, platform_key, job_id, event, amount, note) "
             "VALUES (?,?,?,?,?,?)",
             (datetime.now(timezone.utc).isoformat(), platform_key, job_id,
              event, amount, note),
         )
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
 
     def count_feedback(self, platform_key: str, event: str) -> int:
         """Prior occurrences of this (platform, event) — drives diminishing positives."""
@@ -186,11 +187,12 @@ class Store:
         cur = self.conn.execute("SELECT 1 FROM email_uids WHERE uid = ?", (uid,))
         return cur.fetchone() is not None
 
-    def mark_email_uid(self, uid: str) -> None:
+    def mark_email_uid(self, uid: str, *, commit: bool = True) -> None:
         self.conn.execute(
             "INSERT OR IGNORE INTO email_uids (uid, ts) VALUES (?,?)",
             (uid, datetime.now(timezone.utc).isoformat()))
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
 
     # ── meta kv (cadence bookkeeping for sweeps/reports) ────────────────────
 
