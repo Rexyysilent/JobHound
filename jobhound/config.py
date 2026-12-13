@@ -245,6 +245,11 @@ class DigestCfg(BaseModel):
     join_nudges: int = 3             # unjoined platforms nudged per digest (§10)
 
 
+class EvergreenRoutingCfg(BaseModel, extra="forbid"):
+    enabled: bool = False
+    min_prior_digests: int = Field(default=2, ge=1)
+
+
 class EngineCfg(BaseModel):
     """Decision-engine rollout switch.
 
@@ -381,6 +386,7 @@ class Config(BaseModel):
     engine: EngineCfg = EngineCfg()
     v41: V41Cfg = V41Cfg()
     sources: SourcesCfg = SourcesCfg()
+    evergreen_routing: EvergreenRoutingCfg = EvergreenRoutingCfg()
     email_ingest: EmailIngestCfg = EmailIngestCfg()
     http: HttpCfg = HttpCfg()
     pay: PayCfg = PayCfg()

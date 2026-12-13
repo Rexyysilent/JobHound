@@ -79,6 +79,42 @@ def load_checklist(path: Path | str | None = None,
     return out
 
 
+def review_pages(configured: set[str]):
+    """Show, but never enrol or nudge, repeated platforms absent from the checklist."""
+    from contextlib import closing
+    import json
+    import sqlite3
+    from .evergreen import _url
+    from .run_context import deny_review_side_effect
+    deny_review_side_effect("join history")
+    path = _ROOT / CONFIG.v41.sidecar_db
+    if not CONFIG.evergreen_routing.enabled or not path.is_file():
+        return
+    seen = set(configured)
+    registry = default_registry()
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        tables = conn.execute("SELECT count(*) FROM sqlite_master WHERE type='table' "
+                              "AND name IN ('runs','run_jobs')").fetchone()[0]
+        if tables != 2:
+            return
+        rows = conn.execute("""
+            SELECT j.decision_json, j.canonical_url FROM run_jobs j JOIN runs r USING(run_id)
+             WHERE r.status='complete' AND instr(j.decision_json, '"join:')>0
+             ORDER BY r.as_of DESC, j.rowid DESC
+        """)
+        for encoded, page in rows:
+            try:
+                transition = json.loads(encoded).get("notification_transition", "")
+                prefix, _, key = transition.partition(":")
+            except (ValueError, TypeError, AttributeError):
+                continue
+            url = _url(page)
+            if prefix == "join" and key in registry and key not in seen and url:
+                seen.add(key)
+                trust = registry[key].trust
+                yield key, url if trust >= CONFIG.trust.hard_floor else "", trust
+
+
 def pending(path: Path | str | None = None,
             registry: dict[str, PlatformTrust] | None = None) -> list[JoinCandidate]:
     """Nudge pool: not yet acted on, and above the trust hard floor."""

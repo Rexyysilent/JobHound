@@ -231,10 +231,11 @@ class V41Store:
                 return row
         return None
 
-    def annotate_transitions(self, result: RunResult) -> list[EvaluatedJob]:
+    def annotate_transitions(self, result: RunResult, *, digest_directory=None) -> list[EvaluatedJob]:
         """Set deterministic notification transitions before persistence."""
         if result.metadata.engine_version == 'v5.0.0-rc1':
-            return self._release_transitions(result)
+            candidates = self._release_transitions(result)
+            return self._route_checklist(result, candidates, digest_directory)
         notifiable: list[EvaluatedJob] = []
         for item in result.evaluated:
             item.decision.notification_transition = "none"
@@ -272,7 +273,14 @@ class V41Store:
             item.decision.notification_transition = transition
             if transition != "none":
                 notifiable.append(item)
-        return notifiable
+        return self._route_checklist(result, notifiable, digest_directory)
+
+    def _route_checklist(self, result, candidates, directory):
+        if not CONFIG.evergreen_routing.enabled:
+            return candidates
+        from ..evergreen import route_cards, routed
+        route_cards(result, self.conn, directory=directory)
+        return [item for item in candidates if not routed(item)]
 
     def _release_transitions(self, result: RunResult) -> list[EvaluatedJob]:
         """Compare with the last delivered facts, not the last scrape or score."""
@@ -678,6 +686,10 @@ class V41Store:
             raise ValueError('decision ledger failed')
         if result.metadata.engine_version != 'v5.0.0-rc1':
             raise ValueError('delivery requires the gated V5/V6 release policy')
+        # A direct staging caller may not have built the daily preview.
+        if CONFIG.evergreen_routing.enabled and not handoff_signal:
+            from ..evergreen import route_cards
+            route_cards(result, self.conn)
         destinations = list(destinations)
         request = {'run': result.model_dump(mode='json'),
                                     'destinations': [(d.channel, d.key) for d in destinations],
