@@ -152,6 +152,10 @@ def _cmd_run_v3(args: argparse.Namespace) -> None:
     digest = build_digest(new_surfaced, summary=summary, top_n=CONFIG.digest.top_n_per_group,
                           alerts=alerts, appendix=appendix)
     path = write_digest_file(digest)
+    if CONFIG.evergreen_routing.enabled:
+        # The file was rewritten: an earlier run's push no longer covers it.
+        from .evergreen import sent_marker
+        sent_marker(path).unlink(missing_ok=True)
 
     print("\n" + summary)
     print(f"Digest written: {path}")
@@ -683,7 +687,10 @@ def cmd_join_show(args: argparse.Namespace) -> None:
         if c.status == "todo" and c.signup_url:
             print(f"{'':<16} {c.signup_url}")
     if CONFIG.evergreen_routing.enabled:
-        for key, url, trust in review_pages({item.key for item in items}):
+        for key, url, trust, listed in review_pages({item.key for item in items}):
+            if listed:
+                print(f"{key:<16} latest routed page (already in checklist): {url}")
+                continue
             warn = " ⚠ low trust" if trust < 0.5 else ""
             print(f"{key:<16} review only: repeated page, not a confirmed signup or opening.{warn} {url}".rstrip())
 

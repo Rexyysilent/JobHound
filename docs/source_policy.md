@@ -28,7 +28,12 @@ The prefilter runs after request/result limits, before normalization or
 hydration. It uses native locations and remote signals (including Arbeitnow's
 `remote` boolean). A bare remote location can survive for verification; it is
 not proof of eligibility. With only `drop_onsite`, missing remote evidence is
-not a rejection. Region matching uses the advertised labels, not employer
+not a rejection, but a provider's explicit not-remote flag (Arbeitnow
+`remote: false`, Ashby `isRemote: false`) counts as on-site evidence.
+"Global", "International" and "Anywhere in the world" labels count as
+`worldwide`. An unparenthesized exclusion inside one label ("EMEA except UK,
+India") is ambiguous and stays excluded; separate location fields are judged
+one by one. Region matching uses the advertised labels, not employer
 prose or inferred country-to-region mappings. Raw source totals include
 `prefiltered_location` rows. These are neither parse failures nor duplicates;
 replays honor recorded exclusions and do not retroactively filter old inputs.

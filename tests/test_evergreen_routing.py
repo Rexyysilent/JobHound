@@ -241,7 +241,10 @@ def test_cli_routes_to_existing_join_checklist_without_writing_or_assuming_membe
     assert "• APPLY" not in next((tmp_path / "data").glob("digest_*.md")).read_text(encoding="utf-8")
     run.main(["join", "show"])
     report = capsys.readouterr().out
-    assert "prolific" in report and "joined" in report and PAGE not in report
+    # Review fix: a routed page for a platform already in the checklist is
+    # still visible in `join show`, never silently dropped.
+    assert "prolific" in report and "joined" in report
+    assert f"latest routed page (already in checklist): {PAGE}" in report
     assert checklist.read_bytes() == original
 
 
@@ -387,3 +390,62 @@ def test_routing_on_then_off_never_recards_an_accepted_unchanged_job(store, monk
     # A real change to the job facts is still delivered.
     changed = stage(store, batch(3, posting(pay=25)))["destinations"][0]
     assert changed["counts"]["selected_cards"] == 1
+
+
+@pytest.mark.parametrize("transition,routed_now", [
+    ("promoted", False), ("pay_resolved", False), ("new", True), ("material_change", True),
+])
+def test_real_updates_stay_visible_and_unchanged_items_are_not_relabelled(store, monkeypatch, transition, routed_now):
+    """Review fix: routing hides repeats, never a promotion or a resolved pay."""
+    from jobhound.evergreen import route_cards, routed
+    enable(monkeypatch)
+    result = batch(0, posting(PAGE))
+    item = result.evaluated[0]
+    item.decision.notification_transition = transition
+    route_cards(result, store.conn, annotated=True)
+    assert routed(item) is routed_now
+    unchanged = batch(1, posting(PAGE))
+    route_cards(unchanged, store.conn, annotated=True)
+    assert unchanged.evaluated[0].decision.notification_transition == "none"
+
+
+def test_unreadable_checklist_skips_signup_routing_instead_of_failing_the_run(store, monkeypatch, caplog):
+    from jobhound import evergreen
+    from jobhound.evergreen import route_cards
+
+    def broken():
+        raise ValueError("bad language_fit")
+
+    monkeypatch.setattr(evergreen, "load_checklist", broken)
+    enable(monkeypatch)
+    result = batch(0, posting(PAGE))
+    result.evaluated[0].decision.notification_transition = "new"
+    route_cards(result, store.conn, annotated=True)
+    assert result.evaluated[0].decision.notification_transition == "new"
+    assert "ValueError" in caplog.text
+
+
+def test_rewritten_v3_file_loses_an_earlier_sent_marker(tmp_path, monkeypatch):
+    """Review fix: a later unsent rewrite of today's file is not a delivery."""
+    import run
+    from datetime import date
+    from jobhound.evergreen import sent_marker
+    from jobhound.notify import digest as legacy
+    enable(monkeypatch)
+    monkeypatch.setattr(CONFIG.v55, "enabled", False)
+    monkeypatch.setattr(CONFIG.digest, "channels", [])
+    monkeypatch.setattr("jobhound.store._DEFAULT_DB", tmp_path / "legacy.sqlite")
+    monkeypatch.setattr(legacy, "_DATA_DIR", tmp_path)
+    monkeypatch.setattr(cli, "_maintenance", lambda _: ([], None))
+
+    async def fake(**_):
+        return [], {"raw": 0, "deduped": 0, "surfaced": 0, "rejected_scam": 0, "rejected_pay": 0,
+                    "rejected_trust": 0, "rejected_ineligible": 0, "rejected_location": 0,
+                    "rejected_listing_quality": 0, "rejected_irrelevant": 0, "unaccounted": 0}
+
+    monkeypatch.setattr(cli, "run_pipeline", fake)
+    today = tmp_path / f"digest_{date.today():%Y%m%d}.md"
+    today.write_text("earlier sent digest", encoding="utf-8")
+    sent_marker(today).touch()
+    run.main(["run", "--engine", "v3", "--dry-run"])
+    assert not sent_marker(today).exists()

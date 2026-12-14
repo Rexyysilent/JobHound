@@ -140,6 +140,8 @@ def test_only_retained_rows_reach_normalization_and_all_raw_are_accounted(source
     # and Lever/Ashby role text when no native remote flag exists.
     ("greenhouse", "Remote - Anywhere in the World", {}, False),
     ("arbeitnow", "Anywhere around the globe", {}, False),
+    ("greenhouse", "Remote - Global", {}, False),
+    ("ashby", "International", {}, False),
     ("ashby", "Remote - EMEA except UK", {"secondaryLocations": [{"location": "India"}]}, False),
     ("ashby", "Remote - EMEA except UK", {}, True),
     ("lever", "Remote - EMEA except UK", {"categories": {"location": "Remote - EMEA except UK",

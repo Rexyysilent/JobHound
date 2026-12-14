@@ -61,6 +61,7 @@ def _allowed(location: str, regions: list[str]) -> bool:
     # "Anywhere in the world" is unrestricted; only "anywhere in <place>" is not.
     actual = re.sub(r"\banywhere\s+(?:in|within|across|around)\s+the\s+(?:world|globe|planet)\b",
                     "worldwide", actual, flags=re.I)
+    actual = re.sub(r"\b(?:global(?:ly)?|international)\b", "worldwide", actual, flags=re.I)
     # "Anywhere in Germany" is not an unrestricted "anywhere". Match the
     # named region instead. Keep the standalone remote country-code syntax
     # separate from US state suffixes such as "Indianapolis, IN".

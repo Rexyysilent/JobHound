@@ -80,7 +80,8 @@ def load_checklist(path: Path | str | None = None,
 
 
 def review_pages(configured: set[str]):
-    """Show, but never enrol or nudge, repeated platforms absent from the checklist."""
+    """Show, but never enrol or nudge, routed pages: the latest one for each
+    checklist platform, and repeated platforms absent from the checklist."""
     from contextlib import closing
     import json
     import sqlite3
@@ -90,7 +91,7 @@ def review_pages(configured: set[str]):
     path = _ROOT / CONFIG.v41.sidecar_db
     if not CONFIG.evergreen_routing.enabled or not path.is_file():
         return
-    seen = set(configured)
+    seen = set()
     registry = default_registry()
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
         tables = conn.execute("SELECT count(*) FROM sqlite_master WHERE type='table' "
@@ -109,10 +110,15 @@ def review_pages(configured: set[str]):
             except (ValueError, TypeError, AttributeError):
                 continue
             url = _url(page)
-            if prefix == "join" and key in registry and key not in seen and url:
+            if prefix != "join" or key in seen or not url:
+                continue
+            if key in configured:
+                seen.add(key)
+                yield key, url, None, True
+            elif key in registry:
                 seen.add(key)
                 trust = registry[key].trust
-                yield key, url if trust >= CONFIG.trust.hard_floor else "", trust
+                yield key, url if trust >= CONFIG.trust.hard_floor else "", trust, False
 
 
 def pending(path: Path | str | None = None,

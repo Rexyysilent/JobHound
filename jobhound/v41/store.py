@@ -279,7 +279,7 @@ class V41Store:
         if not CONFIG.evergreen_routing.enabled:
             return candidates
         from ..evergreen import route_cards, routed
-        route_cards(result, self.conn, directory=directory)
+        route_cards(result, self.conn, directory=directory, annotated=True)
         return [item for item in candidates if not routed(item)]
 
     def _release_transitions(self, result: RunResult) -> list[EvaluatedJob]:

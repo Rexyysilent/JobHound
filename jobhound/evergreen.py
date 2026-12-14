@@ -5,6 +5,7 @@ from collections import defaultdict
 from datetime import date, datetime
 from itertools import groupby
 import json
+import logging
 from pathlib import Path
 import re
 from urllib.parse import urlsplit, urlunsplit
@@ -13,6 +14,8 @@ from .config import CONFIG
 from .join import load_checklist
 from .trust.registry import default_matcher
 from .v41.provenance import _norm, public_url
+
+log = logging.getLogger(__name__)
 
 
 def _url(value):
@@ -95,7 +98,12 @@ class Evergreen:
         self.matcher = default_matcher()
         self.signups = defaultdict(set)
         self.checklist = set()
-        for entry in load_checklist():
+        try:
+            entries = load_checklist()
+        except Exception as exc:  # noqa: BLE001 - hand-edited YAML must never stop a run
+            log.warning("join checklist unreadable (%s); signup-link routing skipped", type(exc).__name__)
+            entries = []
+        for entry in entries:
             self.checklist.add(entry.key)
             if url := _url(entry.signup_url):
                 self.signups[url].add(entry.key)
@@ -170,14 +178,26 @@ class Evergreen:
         return None
 
 
-def route_cards(result, conn, *, directory=None):
-    """Keep decisions and operator work intact; change only presentation."""
+# Real improvements to a job the user already saw are never hidden.
+_VISIBLE_UPDATES = {"promoted", "pay_resolved"}
+
+
+def route_cards(result, conn, *, directory=None, annotated=False):
+    """Keep decisions and operator work intact; change only presentation.
+
+    ``annotated`` means notification transitions were computed for this run:
+    then an unchanged item ("none") is not relabelled, since nothing would be
+    shown for it anyway and the routed-page note must not count it.
+    """
     if not CONFIG.evergreen_routing.enabled:
         return
     cutoff = result.metadata.as_of
     rules = Evergreen(today=cutoff.astimezone().date(), directory=directory, conn=conn, as_of=cutoff)
     for item in result.evaluated:
         decision = item.decision
+        transition = decision.notification_transition
+        if transition in _VISIBLE_UPDATES or (annotated and transition == "none"):
+            continue
         if (decision.action_band.value == "reject" or decision.lifecycle != "active"
                 or decision.next_action not in {"apply", "verify"}
                 or (item.canonical.outcome_projection and item.canonical.outcome_projection.has_action_facts())):
