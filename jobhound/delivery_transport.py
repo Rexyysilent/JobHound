@@ -17,9 +17,9 @@ from datetime import datetime
 from types import SimpleNamespace
 
 from .delivery_outbox import Destination, clock, transaction
+from .notify.receipt import DeliveryReceipt
 
 log = logging.getLogger(__name__)
-from .notify.receipt import DeliveryReceipt
 
 _SCHEMA = """
 CREATE TABLE delivery_envelopes(
