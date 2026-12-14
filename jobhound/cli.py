@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, closing, nullcontext
 import logging
 from pathlib import Path
 import time
@@ -118,8 +118,35 @@ def format_run_summary(counts: dict, new_count: int) -> str:
             f"unaccounted {counts['unaccounted']}")
 
 
+def _measure(call, *args, default=None, **kwargs):
+    """Card measurement is optional: an error there never stops a digest."""
+    try:
+        return call(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - any measurement failure
+        logging.getLogger("jobhound.cli").warning("card feedback skipped: %s", type(exc).__name__)
+        return default
+
+
+def _send_file(notifier, channel, text, feedback, run_id):
+    if feedback is None or channel != "email":
+        return asyncio.run(notifier.send(text))
+    from .card_feedback import digest_key
+    from .notify.email import digest_message_id
+    digest_id = digest_key("file", run_id)
+    message_id = digest_message_id(digest_id)
+    # Bind the Message-ID before sending: a send reported as failed may still
+    # have been accepted by SMTP, and a reply to it must resolve to this digest.
+    _measure(feedback.email_sent, digest_id, message_id)
+    return asyncio.run(notifier.send(text, message_id=message_id))
+
+
 def _cmd_run_v3(args: argparse.Namespace) -> None:
-    jobs, counts = asyncio.run(run_pipeline(limit=args.limit, only=args.source))
+    from collections import Counter
+    from datetime import date
+    import uuid
+    feedback = getattr(args, "card_feedback", None)
+    raw_sources = Counter() if feedback else None
+    jobs, counts = asyncio.run(run_pipeline(limit=args.limit, only=args.source, raw_sources=raw_sources))
 
     # Persist everything; a job is "new" if unseen before this run's upsert.
     store = Store()
@@ -135,9 +162,22 @@ def _cmd_run_v3(args: argparse.Namespace) -> None:
 
     summary = format_run_summary(counts, len(new_surfaced))
 
+    cards = [] if feedback else None
     digest = build_digest(new_surfaced, summary=summary, top_n=CONFIG.digest.top_n_per_group,
-                          alerts=alerts, appendix=appendix)
+                          alerts=alerts, appendix=appendix, cards=cards)
+    run_id = None
+    if feedback:
+        from .card_feedback import digest_key, finish_digest, strip_codes
+        from .scorecard import account_v3, weekly
+        day, run_id = date.today(), uuid.uuid4().hex
+        bound = bool(cards) and _measure(feedback.show, run_id, day, cards) is not None
+        if not bound:
+            digest = strip_codes(digest)
+        digest = finish_digest(digest, weekly=_measure(weekly, feedback.store, day, default=""),
+                               digest_id=digest_key("file", run_id) if bound else None)
     path = write_digest_file(digest)
+    if feedback:
+        _measure(account_v3, feedback.store, jobs, raw_sources, cards, day, run_id)
 
     print("\n" + summary)
     print(f"Digest written: {path}")
@@ -160,7 +200,7 @@ def _cmd_run_v3(args: argparse.Namespace) -> None:
         if not notifier.ready:
             print(f"{name.capitalize()} not configured (.env) — no {name} push sent.")
             continue
-        ok = asyncio.run(notifier.send(digest))
+        ok = _send_file(notifier, name, digest, feedback, run_id)
         print(f"{name.capitalize()} push: " + ("sent ✅" if ok else "FAILED ❌"))
 
 
@@ -316,15 +356,37 @@ def _run_v41_scoped(args: argparse.Namespace) -> None:
     alerts, appendix = _maintenance(maintenance_store)
     maintenance_store.close()
 
+    feedback = getattr(args, "card_feedback", None)
+    cards = [] if feedback else None
     digest_build = build_v41_digest(
         result,
+        cards=cards,
         items=notifiable,
         include_all=args.full_preview,
         alerts=alerts,
         appendix=appendix,
     )
-    date_stamp = result.metadata.as_of.astimezone().strftime("%Y%m%d")
+    day = result.metadata.as_of.astimezone().date()
+    date_stamp = day.strftime("%Y%m%d")
+    weekly_text = ""
+    if feedback:
+        from .card_feedback import digest_key, finish_digest, strip_codes
+        from .scorecard import account_run, weekly
+        bound = False
+        if digest_build.accounting_ok:
+            weekly_text = _measure(weekly, feedback.store, day, default="")
+            # Bind before writing: a code is shown only if it can be resolved.
+            bound = bool(cards) and _measure(feedback.show, result.metadata.run_id, day, cards) is not None
+        if not bound:
+            digest_build.text = strip_codes(digest_build.text)
+        if digest_build.accounting_ok:
+            digest_build.text = finish_digest(
+                digest_build.text, weekly=weekly_text,
+                digest_id=digest_key("file", result.metadata.run_id) if bound else None,
+            )
     path = write_v41_digest(digest_build.text, date_stamp=date_stamp)
+    if feedback and digest_build.accounting_ok:
+        _measure(account_run, feedback.store, result, cards, day)
 
     print("\n" + digest_build.text)
     print(f"Digest written: {path}")
@@ -397,7 +459,7 @@ def _run_v41_scoped(args: argparse.Namespace) -> None:
 
     if durable_delivery:
         from .delivery_transport import DigestTransport, deliver_destination
-        transport = DigestTransport(v41_store.delivery)
+        transport = DigestTransport(v41_store.delivery, feedback=feedback, weekly=weekly_text)
         attempted = 0
         # Each destination is delivered on its own, so one failing channel's
         # backlog cannot delay another channel's digest.
@@ -430,7 +492,7 @@ def _run_v41_scoped(args: argparse.Namespace) -> None:
         if not notifier.ready:
             print(f"{name.capitalize()} not configured (.env) — no {name} push sent.")
             continue
-        ok = asyncio.run(notifier.send(digest_build.text))
+        ok = _send_file(notifier, name, digest_build.text, feedback, result.metadata.run_id)
         v41_store.mark_notified(
             result.metadata.run_id,
             digest_build.displayed,
@@ -448,12 +510,19 @@ def cmd_run(args: argparse.Namespace) -> None:
             'use review capture/replay to inspect it safely.'
         )
     engine = args.engine or CONFIG.engine.active
-    if engine == "v3":
-        _cmd_run_v3(args)
-        return
-    if engine not in {"v4.1", "v4.2"}:
+    if engine not in {"v3", "v4.1", "v4.2"}:
         raise SystemExit(f"unknown engine {engine!r}; choose v3 or v4.2")
-    _run_v41(args)
+    runner = _cmd_run_v3 if engine == "v3" else _run_v41
+    from .card_feedback import CardFeedback, enabled
+    if (not enabled() or args.dry_run or args.full_preview
+            or (CONFIG.delivery.enabled and not (CONFIG.v55.enabled and CONFIG.delivery.production_approved))):
+        return runner(args)
+    if CONFIG.feedback_reply.enabled:
+        from .feedback_replies import ingest_replies
+        print(ingest_replies().summary())
+    with closing(Store()) as store:
+        args.card_feedback = CardFeedback(store)
+        return runner(args)
 
 
 def cmd_replay(args: argparse.Namespace) -> None:
@@ -544,7 +613,29 @@ def cmd_review_outcomes(args: argparse.Namespace) -> None:
         print(f"Disposable signal receipt: {output / 'signal-receipt.json'}")
 
 
+def cmd_scorecard(args: argparse.Namespace) -> None:
+    from .scorecard import render
+    if not 1 <= args.days <= 3650:
+        raise SystemExit("--days must be 1..3650")
+    with closing(Store()) as store:
+        print(render(store, days=args.days))
+
+
 def cmd_feedback(args: argparse.Namespace) -> None:
+    if args.feedback_command == "label":
+        from .card_feedback import label_digest
+        return label_digest(args.digest, args.tokens)
+    if args.feedback_command == "ingest-replies":
+        if not CONFIG.feedback_reply.enabled:
+            raise SystemExit("Enable feedback_reply.enabled to read digest replies.")
+        from .feedback_replies import ingest_replies
+        stats = ingest_replies()
+        print(stats.summary())
+        if stats.errors:
+            raise SystemExit(1)
+        return
+    if not args.event:
+        raise SystemExit("feedback requires --event or a subcommand")
     try:
         deltas = event_deltas(args.event)  # fail fast on unknown events, before any writes
     except ValueError as e:
@@ -753,11 +844,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_fb = sub.add_parser("feedback", help="record an operator outcome (class-1 evidence)")
     p_fb.add_argument("--platform", type=str, default=None, help="platform_key from the registry")
     p_fb.add_argument("--job", type=str, default=None, help="job id from the DB (resolves platform)")
-    p_fb.add_argument("--event", type=str, required=True,
+    p_fb.add_argument("--event", type=str,
                       help="event from config feedback.events (e.g. paid_on_time)")
     p_fb.add_argument("--amount", type=float, default=None, help="payout amount, for the log")
     p_fb.add_argument("--note", type=str, default=None, help="free-text note for the evidence log")
     p_fb.set_defaults(func=cmd_feedback)
+    labels = p_fb.add_subparsers(dest="feedback_command")
+    labels.add_parser("ingest-replies", help="read authenticated replies to coded digest emails")
+    p_label = labels.add_parser("label", help="number and label cards in a saved digest")
+    p_label.add_argument("--digest", type=Path, required=True)
+    p_label.add_argument("tokens", nargs="*", help="e.g. a1 s2 n3:dupe (default: stdin)")
+
+    p_report = sub.add_parser("report", help="summarize displayed cards and labels")
+    reports = p_report.add_subparsers(dest="report_command", required=True)
+    p_scorecard = reports.add_parser("scorecard", help="show source and role-lane funnels")
+    p_scorecard.add_argument("--days", type=int, default=7, help="calendar days ending today")
+    p_scorecard.set_defaults(func=cmd_scorecard)
 
     p_trust = sub.add_parser("trust", help="inspect and maintain the trust registry")
     trust_sub = p_trust.add_subparsers(dest="trust_command", required=True)
@@ -790,7 +892,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-_COMMANDS = {"run", "replay", "review", "feedback", "trust", "join", "show-rejected", "local"}
+_COMMANDS = {"run", "replay", "review", "feedback", "report", "trust", "join", "show-rejected", "local"}
 
 
 def main(argv: list[str] | None = None) -> None:

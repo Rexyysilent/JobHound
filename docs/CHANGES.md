@@ -1,5 +1,13 @@
 # Current implementation changes
 
+## Unreleased: optional digest labels and scorecard
+
+- Number the full cards actually rendered in saved files and frozen messages.
+  Label a saved digest or reply to the email; repeated labels are idempotent.
+- Report the discovery-to-action funnel by source and overlapping role lanes,
+  with rejection reasons, late replies and an optional Sunday summary.
+- All automatic behavior is off by default. See [the setup and commands](../README.md#which-cards-led-to-action-opt-in).
+
 ## November 25, 2026: job-search accuracy and run diagnostics
 
 - Read exact EU Greenhouse postings through the native API and reconcile only

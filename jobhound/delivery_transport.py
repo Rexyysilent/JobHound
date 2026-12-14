@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import Counter
 import hashlib
 import json
+import logging
 import sqlite3
 import time
 import uuid
@@ -17,6 +18,8 @@ from types import SimpleNamespace
 
 from .delivery_outbox import Destination, clock, transaction
 from .notify.receipt import DeliveryReceipt
+
+log = logging.getLogger(__name__)
 
 _SCHEMA = """
 CREATE TABLE delivery_envelopes(
@@ -108,7 +111,7 @@ def _job_status_entry(item):
     ])
 
 
-def render_envelope(rows, *, now=None):
+def render_envelope(rows, *, now=None, cards=None, origins=None):
     """Reuse the release card renderer, not a new scoring/filtering policy."""
     from .models import Job
     from .v41.models import Assessment, Decision
@@ -116,6 +119,7 @@ def render_envelope(rows, *, now=None):
     from .v41.provenance import sanitize_payload
     sections = {'Apply / act first': [], 'Worth a bounded check': [],
                 'Status updates': [], 'Coverage updates': []}
+    rendered_cards = {'Apply / act first': [], 'Worth a bounded check': []}
     payloads = [sanitize_payload(json.loads(row['payload'])) for row in rows]
     handoff = any(payload.get('kind') in {'handoff_card', 'handoff_status'} for payload in payloads)
     if handoff:
@@ -132,7 +136,7 @@ def render_envelope(rows, *, now=None):
             lanes[lane] += 1
         if lanes['action'] > 5 or lanes['verify'] > 2 or lanes['status'] > 3:
             raise ValueError('handoff envelope exceeds bounded action/status limits')
-    for payload in payloads:
+    for row, payload in zip(rows, payloads):
         if payload.get('kind') == 'coverage':
             health = payload['health']
             scope = health.get('stage') or 'discovery'
@@ -159,6 +163,15 @@ def render_envelope(rows, *, now=None):
             terms = plan.get('terms')
             if isinstance(terms, dict):
                 entry += f"\n  Reviewed allocated-work terms: {terms['currency']} {terms['amount']} per {terms['unit'].replace('_', ' ')}."
+        if cards is not None and section in rendered_cards:
+            from .card_feedback import Card
+            rendered_cards[section].append(Card.from_item(
+                item, key=payload["canonical_id"],
+                source=payload.get("discovery_source") or item.job.source,
+                # A backlog card belongs to the run that produced it, so the
+                # same exposure in that run's file and in this email is one.
+                run_id=(origins or {}).get(row['revision']),
+            ))
         sections[section].append(entry)
     card_count = len(sections['Apply / act first']) + len(sections['Worth a bounded check'])
     lines = [_subject_line(card_count, len(sections['Status updates']), now),
@@ -167,6 +180,10 @@ def render_envelope(rows, *, now=None):
         if entries:
             if name == 'Coverage updates':
                 entries = compact_coverage(entries)
+            if cards is not None and name in rendered_cards:
+                from .card_feedback import code_entry
+                entries = [code_entry(entry, n) for n, entry in enumerate(entries, len(cards) + 1)]
+                cards.extend(rendered_cards[name])
             separator = '\n' if handoff and name == 'Status updates' else '\n\n'
             lines.extend([name, '', separator.join(entries), ''])
     return '\n'.join(lines)
@@ -244,8 +261,14 @@ def render_job_summary(ledger, *, carded_here, card_states):
 
 
 class DigestTransport:
-    def __init__(self, outbox):
+    # The isolated delivery trial binds a pre-existing transport via __new__
+    # so its read-only preview never runs schema initialization.
+    feedback = None
+    weekly = ""
+
+    def __init__(self, outbox, *, feedback=None, weekly=""):
         self.box, self.conn = outbox, outbox.conn
+        self.feedback, self.weekly = feedback, weekly
         with transaction(self.conn):
             version = self.conn.execute("SELECT value FROM delivery_meta WHERE key='transport_version'").fetchone()
             if version and version[0] != '1':
@@ -258,6 +281,34 @@ class DigestTransport:
                         self.conn.execute(statement)
                         statement = ''
                 self.conn.execute("INSERT INTO delivery_meta VALUES('transport_version','1')")
+        if feedback is not None:
+            self._measure(self._recover_visibility)
+
+    def _measure(self, call, *args, **kwargs):
+        """Card measurement is optional: an error there never blocks delivery.
+
+        An interrupted visibility update is retried by the recovery pass the
+        next time a transport opens. Only the error type is logged.
+        """
+        try:
+            return call(*args, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - any measurement failure
+            log.warning("card feedback skipped: %s", type(exc).__name__)
+            return None
+
+    def _recover_visibility(self):
+        # Receipt and feedback stores are separate. Recover an interrupted
+        # visibility update (or a manual reconciliation) without resending.
+        pending = self.feedback.conn.execute(
+            "SELECT DISTINCT envelope_id FROM card_feedback WHERE NOT visible AND envelope_id IS NOT NULL"
+        ).fetchall()
+        for (envelope,) in pending:
+            accepted = self.conn.execute(
+                "SELECT 1 FROM delivery_envelopes WHERE id=? AND workspace=? AND profile=? AND status='accepted'",
+                (envelope, self.box.workspace, self.box.profile),
+            ).fetchone()
+            if accepted:
+                self.feedback.accept(envelope)
 
     def _owned(self, envelope):
         row = self.conn.execute('SELECT * FROM delivery_envelopes WHERE id=? AND workspace=? AND profile=?',
@@ -334,7 +385,14 @@ class DigestTransport:
             for row in rows:
                 if not self._preparable(row, destination, now):
                     raise ValueError('intent is stale, held, reserved, unavailable, or has a different destination')
-            body = render_envelope(rows, now=now)
+            envelope = uuid.uuid4().hex
+            cards = [] if self.feedback is not None else None
+            origins = None
+            if cards is not None:
+                origins = {rev: run for rev, run in self.conn.execute(
+                    'SELECT id,run_id FROM delivery_revisions WHERE id IN (%s)' % ','.join('?' * len(rows)),
+                    [row['revision'] for row in rows])}
+            body = render_envelope(rows, now=now, cards=cards, origins=origins)
             if summary_run_id is not None:
                 from .delivery_outbox import identifier
                 identifier(summary_run_id, 'staged run')
@@ -379,6 +437,22 @@ class DigestTransport:
                             hashes.append(f"{label} {value[:12]}")
                     if hashes:
                         body += "Run fingerprints (SHA-256 prefixes): " + "; ".join(hashes) + ".\n"
+            if self.feedback is not None:
+                from .card_feedback import digest_key, finish_digest, strip_codes
+                bound = False
+                if cards:
+                    from .notify.email import digest_message_id
+                    message_id = digest_message_id(f"{envelope}:0") if destination.channel == "email" else None
+                    day = datetime.fromtimestamp(now, datetime.now().astimezone().tzinfo).date()
+                    # Bind before freezing the body. If binding fails, send the
+                    # digest without codes rather than codes nobody can resolve.
+                    bound = self._measure(self.feedback.show, summary_run_id or envelope, day, cards,
+                                          channel=destination.channel, envelope_id=envelope,
+                                          message_id=message_id, visible=False) is not None
+                if not bound:
+                    body = strip_codes(body)
+                body = finish_digest(body, weekly=self.weekly,
+                                     digest_id=digest_key(destination.channel, envelope) if bound else None)
             if len(body.encode()) > 128 * 1024:
                 raise ValueError('digest exceeds 128 KiB; select fewer intents')
             if destination.channel == 'telegram':
@@ -389,7 +463,6 @@ class DigestTransport:
                 raise ValueError('unsupported channel')
             if len(parts) > 32:
                 raise ValueError('digest exceeds 32 parts')
-            envelope = uuid.uuid4().hex
             self.conn.execute('INSERT INTO delivery_envelopes VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                 (envelope, self.box.workspace, self.box.profile, destination.channel, destination.key,
                  body, hashlib.sha256(body.encode()).hexdigest(), 'pending', None, None, clock(now)))
@@ -548,6 +621,8 @@ class DigestTransport:
             if row['status'] != 'leased' or row['token'] != token or part is None or part['status'] != 'sending':
                 raise ValueError('stale receipt; reconcile with evidence')
             self._settle_part(envelope,part,receipt,now)
+        if self.feedback is not None and self._owned(envelope)["status"] == "accepted":
+            self._measure(self.feedback.accept, envelope)
 
     def reconcile_part(self, envelope, ordinal, outcome, *, reviewed, evidence, now):
         if reviewed is not True or outcome not in {'accepted','not_sent'}:
@@ -559,6 +634,8 @@ class DigestTransport:
             if row['status'] != 'uncertain' or part is None or part['status'] != 'uncertain':
                 raise ValueError('part does not need receipt reconciliation')
             self._settle_part(envelope,part,receipt,clock(now))
+        if self.feedback is not None and self._owned(envelope)["status"] == "accepted":
+            self._measure(self.feedback.accept, envelope)
 
     def abandon(self, envelope, *, reviewed, evidence, now):
         """Explicitly stop an incomplete digest. No baseline or automatic replacement."""

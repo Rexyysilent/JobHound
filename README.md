@@ -160,6 +160,56 @@ from a marked disposable outbox. They share the existing ranking and delivery
 machinery, preserve destination-specific receipts, and require explicit review
 to replace a mixed unsent draft. A preview is not a provider receipt.
 
+### Which cards led to action? (opt in)
+
+Set these keys in your private config. All switches default to false. For
+file-only measurement, enable just `scorecard.enabled`. Either of the other
+switches also turns on card codes and measurement.
+
+```yaml
+scorecard: {enabled: true, weekly_in_digest: true}
+feedback_reply: {enabled: true, folder: INBOX}
+# Optional: add under existing feedback; keep the events definitions.
+feedback:
+  card_events: {"n:scam": scam_confirmed, i: interview_ok, p: paid_on_time}
+```
+
+New daily cards start with `J1`, `J2`, etc. Reply **above the quoted email**,
+for example `a1 s2 n3:pay`. Use the numbers from that message: a queued
+email and the saved file may differ. Tokens are case-insensitive, separated
+by spaces or commas. Use `a` applied, `s` saved, `n` not a fit (optional
+`:location`, `:pay`, `:skill`, `:seniority`, `:language`, `:scam`, `:dupe` or
+`:other`), `d` closed, `r` reply, `i` interview/trial, `p` paid (e.g. `p1:25`).
+These are self-reported labels, not verified outcomes or instructions to apply.
+
+```sh
+python run.py feedback label --digest data/digest_YYYYMMDD.md a1 n2:dupe
+python run.py feedback ingest-replies
+python run.py report scorecard --days 7
+```
+
+Omit the labels to see the numbered cards and enter them via stdin. Older
+`• BAND | title | company` files use the URL as identity; missing sources,
+lanes and upstream counts aren't guessed. Storage adds one table automatically
+to the existing feedback DB and uses its existing metadata and UID tables.
+
+Reply ingestion requires `feedback_reply.enabled` and runs before ordinary
+daily runs, not dry runs or full previews. It reuses the existing IMAP
+account and host, reads the selected folder read-only and requires plain text
+from the configured digest recipient with trusted DMARC or aligned DKIM.
+Use the CLI if the mailbox omits authentication headers. Only references to
+known sent digests or an unambiguous digest subject date are matched; logs
+show counts, not message text. See [the example](config.example.yaml) for
+optional mappings. Only names defined in `feedback.events` are also logged;
+labels never edit the trust registry.
+
+The report groups cards by local digest date. A file and an accepted email
+showing the same card in a run count once; this is **not** proof it was read.
+Only `a` counts as acted, and `r` plus `i` count as one reply. Lanes can
+overlap. Late labels also appear by recording date, separate from the original
+digest's act rate. Sundays can include the previous seven complete days in
+an existing digest, without creating a new notification or rewriting retries.
+
 ### Durable delivery: no silent duplicates, no silent losses
 
 - Each decision revision and its delivery intent are committed together before
