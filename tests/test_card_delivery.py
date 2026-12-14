@@ -220,6 +220,9 @@ def test_measurement_errors_never_block_durable_delivery(store, db, fail, caplog
     transport = DigestTransport(store.delivery, feedback=broken)
     envelope = transport.prepare(EMAIL, report["destinations"][0]["card_intent_ids"],
                                  now=101, summary_run_id=report["run_id"])
+    body = transport.inspect(envelope)["body"]
+    # Codes appear only when their bindings were stored.
+    assert ("• J1 " in body and "[digest:" in body) is ("show" not in fail)
     sender = Sender()
     assert send(transport, envelope, sender) == "accepted"
     assert len(sender.calls) == 1
@@ -251,3 +254,52 @@ def test_direct_email_binds_message_id_even_when_send_reports_failure(db):
     reply["In-Reply-To"] = digest_message_id(digest_id)
     assert match_digest(recording, reply) == digest_id
     assert recording.label(digest_id, "a1").added == 1
+
+
+def test_email_cards_keep_their_originating_run_not_the_envelope(store, db):
+    """Review fix: a backlog card in a later email is the same exposure as in its own run."""
+    from jobhound.card_feedback import CardFeedback
+    report = stage(store, jobs(), card_cap=2)
+    transport = DigestTransport(store.delivery, feedback=CardFeedback(db))
+    transport.prepare(EMAIL, report["destinations"][0]["card_intent_ids"], now=101,
+                      summary_run_id=None)
+    runs = {row[0] for row in db.conn.execute("SELECT run_id FROM card_feedback")}
+    assert runs == {report["run_id"]}
+
+
+@pytest.mark.parametrize("broken", ["show", "weekly"])
+def test_cli_digest_survives_measurement_failures_without_unresolvable_codes(
+        db, monkeypatch, tmp_path, broken):
+    """Review fix: direct-send paths guard measurement like the durable transport."""
+    import sqlite3
+    from jobhound import scorecard
+    from jobhound.card_feedback import CardFeedback
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    if broken == "show":
+        monkeypatch.setattr(CardFeedback, "show", locked)
+    else:
+        monkeypatch.setattr(scorecard, "weekly", locked)
+    monkeypatch.setattr(CONFIG.v55, "enabled", True)
+    monkeypatch.setattr(CONFIG.v55, "production_approved", True)
+    monkeypatch.setattr(CONFIG.scorecard, "enabled", True)
+    monkeypatch.setattr(CONFIG.engine, "capture_snapshots", False)
+    monkeypatch.setattr(CONFIG.digest, "channels", [])
+    monkeypatch.setattr(CONFIG.v41, "sidecar_db", str(tmp_path / "sidecar.sqlite"))
+    monkeypatch.setattr(CONFIG.v41, "min_display_priority", 0)
+    monkeypatch.setattr(digest, "_ROOT", tmp_path)
+    monkeypatch.setattr(cli, "_maintenance", lambda _: ([], None))
+    result = jobs()
+
+    async def offline(args):
+        return [], result
+
+    monkeypatch.setattr(cli, "_fetch_and_evaluate", offline)
+    cli.main(["run"])
+    text = next((tmp_path / "data").glob("digest_*.md")).read_text(encoding="utf-8")
+    if broken == "show":
+        assert "• J" not in text and "[digest:" not in text
+    else:
+        assert "• J1 " in text and "[digest:" in text

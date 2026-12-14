@@ -118,6 +118,15 @@ def format_run_summary(counts: dict, new_count: int) -> str:
             f"unaccounted {counts['unaccounted']}")
 
 
+def _measure(call, *args, default=None, **kwargs):
+    """Card measurement is optional: an error there never stops a digest."""
+    try:
+        return call(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - any measurement failure
+        logging.getLogger("jobhound.cli").warning("card feedback skipped: %s", type(exc).__name__)
+        return default
+
+
 def _send_file(notifier, channel, text, feedback, run_id):
     if feedback is None or channel != "email":
         return asyncio.run(notifier.send(text))
@@ -127,7 +136,7 @@ def _send_file(notifier, channel, text, feedback, run_id):
     message_id = digest_message_id(digest_id)
     # Bind the Message-ID before sending: a send reported as failed may still
     # have been accepted by SMTP, and a reply to it must resolve to this digest.
-    feedback.email_sent(digest_id, message_id)
+    _measure(feedback.email_sent, digest_id, message_id)
     return asyncio.run(notifier.send(text, message_id=message_id))
 
 
@@ -158,15 +167,17 @@ def _cmd_run_v3(args: argparse.Namespace) -> None:
                           alerts=alerts, appendix=appendix, cards=cards)
     run_id = None
     if feedback:
-        from .card_feedback import digest_key, finish_digest
+        from .card_feedback import digest_key, finish_digest, strip_codes
         from .scorecard import account_v3, weekly
         day, run_id = date.today(), uuid.uuid4().hex
-        digest = finish_digest(digest, weekly=weekly(feedback.store, day),
-                               digest_id=digest_key("file", run_id) if cards else None)
+        bound = bool(cards) and _measure(feedback.show, run_id, day, cards) is not None
+        if not bound:
+            digest = strip_codes(digest)
+        digest = finish_digest(digest, weekly=_measure(weekly, feedback.store, day, default=""),
+                               digest_id=digest_key("file", run_id) if bound else None)
     path = write_digest_file(digest)
     if feedback:
-        feedback.show(run_id, day, cards)
-        account_v3(feedback.store, jobs, raw_sources, cards, day, run_id)
+        _measure(account_v3, feedback.store, jobs, raw_sources, cards, day, run_id)
 
     print("\n" + summary)
     print(f"Digest written: {path}")
@@ -358,18 +369,24 @@ def _run_v41_scoped(args: argparse.Namespace) -> None:
     day = result.metadata.as_of.astimezone().date()
     date_stamp = day.strftime("%Y%m%d")
     weekly_text = ""
-    if feedback and digest_build.accounting_ok:
-        from .card_feedback import digest_key, finish_digest
+    if feedback:
+        from .card_feedback import digest_key, finish_digest, strip_codes
         from .scorecard import account_run, weekly
-        weekly_text = weekly(feedback.store, day)
-        digest_build.text = finish_digest(
-            digest_build.text, weekly=weekly_text,
-            digest_id=digest_key("file", result.metadata.run_id) if cards else None,
-        )
+        bound = False
+        if digest_build.accounting_ok:
+            weekly_text = _measure(weekly, feedback.store, day, default="")
+            # Bind before writing: a code is shown only if it can be resolved.
+            bound = bool(cards) and _measure(feedback.show, result.metadata.run_id, day, cards) is not None
+        if not bound:
+            digest_build.text = strip_codes(digest_build.text)
+        if digest_build.accounting_ok:
+            digest_build.text = finish_digest(
+                digest_build.text, weekly=weekly_text,
+                digest_id=digest_key("file", result.metadata.run_id) if bound else None,
+            )
     path = write_v41_digest(digest_build.text, date_stamp=date_stamp)
     if feedback and digest_build.accounting_ok:
-        feedback.show(result.metadata.run_id, day, cards)
-        account_run(feedback.store, result, cards, day)
+        _measure(account_run, feedback.store, result, cards, day)
 
     print("\n" + digest_build.text)
     print(f"Digest written: {path}")

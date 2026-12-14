@@ -70,13 +70,14 @@ class Card:
     lanes: tuple[str, ...] = ("unclassified",)
     band: str = "unknown"
     platform: str | None = None
+    run_id: str | None = None  # originating run when it differs from the digest's run
 
     @classmethod
-    def from_item(cls, item, *, key=None, source=None):
+    def from_item(cls, item, *, key=None, source=None, run_id=None):
         return cls(key or item.canonical.canonical_id, public_url(item.job.url),
                    source or discovery_source(item),
                    tuple(dict.fromkeys(item.assessment.role_families)) or ("unclassified",),
-                   item.decision.action_band.value, item.job.platform_key)
+                   item.decision.action_band.value, item.job.platform_key, run_id)
 
 
 @dataclass
@@ -84,10 +85,17 @@ class LabelResult:
     added: int = 0
     duplicates: int = 0
     unknown: int = 0
+    unmatched: bool = False  # authenticated reply with no resolvable digest yet
 
 
 def enabled() -> bool:
     return CONFIG.feedback_reply.enabled or CONFIG.scorecard.enabled or CONFIG.scorecard.weekly_in_digest
+
+
+def strip_codes(text: str) -> str:
+    """Remove card codes whose bindings could not be stored: never show a
+    code that a reply or the label command cannot resolve."""
+    return re.sub(r"^• J[0-9]+ ", "• ", text, flags=re.M)
 
 
 def code_entry(entry: str, number: int) -> str:
@@ -156,7 +164,7 @@ class CardFeedback:
             for index, card in enumerate(cards, 1):
                 code = f"J{index}"
                 self.conn.execute(_INSERT, dict(
-                    digest_id=digest_id, digest_date=day.isoformat(), run_id=run_id,
+                    digest_id=digest_id, digest_date=day.isoformat(), run_id=card.run_id or run_id,
                     code=code, job_key=card.key, url=public_url(card.url),
                     source=card.source, lanes=json.dumps(card.lanes), band=card.band,
                     platform_key=card.platform, envelope_id=envelope_id, message_id=message_id,

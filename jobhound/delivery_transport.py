@@ -111,7 +111,7 @@ def _job_status_entry(item):
     ])
 
 
-def render_envelope(rows, *, now=None, cards=None):
+def render_envelope(rows, *, now=None, cards=None, origins=None):
     """Reuse the release card renderer, not a new scoring/filtering policy."""
     from .models import Job
     from .v41.models import Assessment, Decision
@@ -136,7 +136,7 @@ def render_envelope(rows, *, now=None, cards=None):
             lanes[lane] += 1
         if lanes['action'] > 5 or lanes['verify'] > 2 or lanes['status'] > 3:
             raise ValueError('handoff envelope exceeds bounded action/status limits')
-    for payload in payloads:
+    for row, payload in zip(rows, payloads):
         if payload.get('kind') == 'coverage':
             health = payload['health']
             scope = health.get('stage') or 'discovery'
@@ -168,6 +168,9 @@ def render_envelope(rows, *, now=None, cards=None):
             rendered_cards[section].append(Card.from_item(
                 item, key=payload["canonical_id"],
                 source=payload.get("discovery_source") or item.job.source,
+                # A backlog card belongs to the run that produced it, so the
+                # same exposure in that run's file and in this email is one.
+                run_id=(origins or {}).get(row['revision']),
             ))
         sections[section].append(entry)
     card_count = len(sections['Apply / act first']) + len(sections['Worth a bounded check'])
@@ -384,7 +387,12 @@ class DigestTransport:
                     raise ValueError('intent is stale, held, reserved, unavailable, or has a different destination')
             envelope = uuid.uuid4().hex
             cards = [] if self.feedback is not None else None
-            body = render_envelope(rows, now=now, cards=cards)
+            origins = None
+            if cards is not None:
+                origins = {rev: run for rev, run in self.conn.execute(
+                    'SELECT id,run_id FROM delivery_revisions WHERE id IN (%s)' % ','.join('?' * len(rows)),
+                    [row['revision'] for row in rows])}
+            body = render_envelope(rows, now=now, cards=cards, origins=origins)
             if summary_run_id is not None:
                 from .delivery_outbox import identifier
                 identifier(summary_run_id, 'staged run')
@@ -430,9 +438,21 @@ class DigestTransport:
                     if hashes:
                         body += "Run fingerprints (SHA-256 prefixes): " + "; ".join(hashes) + ".\n"
             if self.feedback is not None:
-                from .card_feedback import digest_key, finish_digest
+                from .card_feedback import digest_key, finish_digest, strip_codes
+                bound = False
+                if cards:
+                    from .notify.email import digest_message_id
+                    message_id = digest_message_id(f"{envelope}:0") if destination.channel == "email" else None
+                    day = datetime.fromtimestamp(now, datetime.now().astimezone().tzinfo).date()
+                    # Bind before freezing the body. If binding fails, send the
+                    # digest without codes rather than codes nobody can resolve.
+                    bound = self._measure(self.feedback.show, summary_run_id or envelope, day, cards,
+                                          channel=destination.channel, envelope_id=envelope,
+                                          message_id=message_id, visible=False) is not None
+                if not bound:
+                    body = strip_codes(body)
                 body = finish_digest(body, weekly=self.weekly,
-                                     digest_id=digest_key(destination.channel, envelope) if cards else None)
+                                     digest_id=digest_key(destination.channel, envelope) if bound else None)
             if len(body.encode()) > 128 * 1024:
                 raise ValueError('digest exceeds 128 KiB; select fewer intents')
             if destination.channel == 'telegram':
@@ -449,13 +469,6 @@ class DigestTransport:
             self.conn.executemany('INSERT INTO delivery_envelope_items VALUES(?,?)', [(i, envelope) for i in ids])
             self.conn.executemany('INSERT INTO delivery_parts VALUES(?,?,?,\'pending\',0,?)',
                 [(envelope, i, part, now) for i, part in enumerate(parts)])
-            if cards:
-                from .notify.email import digest_message_id
-                message_id = digest_message_id(f"{envelope}:0") if destination.channel == "email" else None
-                day = datetime.fromtimestamp(now, datetime.now().astimezone().tzinfo).date()
-                self._measure(self.feedback.show, summary_run_id or envelope, day, cards,
-                              channel=destination.channel, envelope_id=envelope,
-                              message_id=message_id, visible=False)
             return envelope
 
     def inspect(self, envelope):

@@ -183,3 +183,37 @@ def test_mail_failure_is_sanitized_and_run_order_respects_dry_run_and_approval(f
     monkeypatch.setattr(CONFIG.feedback_reply, "enabled", False)
     cli.main(["run"])
     assert events == ["run", "imap", "run", "run"]
+
+
+def test_authenticated_but_unplaceable_reply_is_left_for_a_later_sweep(feedback):
+    """Review fix: a same-day tie or stripped headers must not consume the reply."""
+    from jobhound.card_feedback import Card
+    from jobhound.feedback_replies import process_reply
+    feedback.show("second", DAY, [Card("other", "https://example.org/two")],
+                  channel="email", envelope_id="two", message_id="<two@example.org>")
+    msg = reply()  # no In-Reply-To/References; two digests that day
+    result = process_reply(feedback, msg.as_bytes(), "tie")
+    assert result.unmatched and result.added == 0
+    assert not feedback.store.email_uid_seen("tie")
+
+
+@pytest.mark.parametrize("auth_header,accepted", [
+    (None, True),                                                     # own mailbox, never crossed MX
+    ("mx.google.com; dmarc=fail header.from=example.org", False),     # spoofed from outside
+])
+def test_self_addressed_reply_without_authentication_results(feedback, monkeypatch, auth_header, accepted):
+    """Review fix: digest sent to the SMTP account itself (no EMAIL_TO)."""
+    from jobhound.feedback_replies import process_reply
+    monkeypatch.setattr(settings, "email_to", None)
+    monkeypatch.setattr(settings, "email_smtp_user", "owner@example.org")
+    msg = email.message_from_bytes(REPLY, policy=email.policy.default)
+    del msg["Authentication-Results"]
+    if auth_header:
+        msg["Authentication-Results"] = auth_header
+    assert (process_reply(feedback, msg.as_bytes(), "self").added == 4) is accepted
+    # With a separate recipient address, the missing header is never enough.
+    monkeypatch.setattr(settings, "email_to", "owner@example.org")
+    monkeypatch.setattr(settings, "email_smtp_user", "digest@example.org")
+    unauth = email.message_from_bytes(REPLY, policy=email.policy.default)
+    del unauth["Authentication-Results"]
+    assert process_reply(feedback, unauth.as_bytes(), "other").added == 0

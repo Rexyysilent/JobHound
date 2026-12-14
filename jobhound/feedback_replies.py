@@ -93,16 +93,29 @@ def process_reply(feedback: CardFeedback, raw: bytes, uid: str) -> LabelResult:
             and addresses[0][1].casefold() == sender and "@" in sender
             and str(msg.get("Auto-Submitted", "no")).casefold() == "no"
             and not re.match(r"(?i)^\s*fw(?:d)?\s*:", str(msg.get("Subject", "")))
-            and _sender_authenticated(msg, sender.rsplit("@", 1)[1],
-                                      CONFIG.email_ingest.trusted_authserv_ids)):
+            and _trusted_sender(msg, sender)):
         try:
             digest_id = match_digest(feedback, msg)
         except _PendingReceipt:
             return LabelResult()
         if digest_id:
             return feedback.label(digest_id, _top_reply(msg), origin="reply", uid=uid)
+        # An authenticated reply we cannot place yet (same-day tie, headers
+        # dropped by the client) is left unread for a later sweep or the CLI.
+        return LabelResult(unmatched=True)
     feedback.store.mark_email_uid(uid)
     return LabelResult()
+
+
+def _trusted_sender(msg, sender: str) -> bool:
+    if _sender_authenticated(msg, sender.rsplit("@", 1)[1], CONFIG.email_ingest.trusted_authserv_ids):
+        return True
+    # Self-addressed setup (digest sent to the SMTP account itself): a reply
+    # written in that same mailbox never crosses an inbound MX, so it carries
+    # no Authentication-Results. Spoofed external mail always does (the
+    # receiving provider adds it), so an absent header is the own-account case.
+    own = (settings.email_smtp_user or "").casefold()
+    return bool(own) and sender == own and not msg.get_all("Authentication-Results")
 
 
 @dataclass
@@ -110,6 +123,7 @@ class Sweep:
     read: int = 0
     seen: int = 0
     ignored: int = 0
+    unmatched: int = 0
     added: int = 0
     duplicates: int = 0
     unknown: int = 0
@@ -169,7 +183,9 @@ def _sweep(imap, feedback: CardFeedback, stats: Sweep) -> None:
         stats.added += result.added
         stats.duplicates += result.duplicates
         stats.unknown += result.unknown
-        if not (result.added or result.duplicates or result.unknown):
+        if result.unmatched:
+            stats.unmatched += 1
+        elif not (result.added or result.duplicates or result.unknown):
             stats.ignored += 1
 
 
