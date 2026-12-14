@@ -30,12 +30,37 @@ def _locations(source, raw):
                     yield other.get("location") if isinstance(other, dict) else other
 
 
+_BARE_REMOTE = re.compile(r"(?:fully\s+)?remote|wfh|work from home", re.I)
+
+
+def _description(source: str, raw: dict) -> str:
+    """Role text for providers without a native remote flag (Lever, Ashby)."""
+    parts = []
+    if source == "lever":
+        parts += [raw.get("descriptionPlain"), raw.get("additionalPlain")]
+        for entry in raw.get("lists") or []:
+            if isinstance(entry, dict):
+                parts.append(entry.get("text"))
+                if isinstance(entry.get("content"), str):
+                    parts.append(html_to_text(entry["content"], role_only=True))
+    elif source == "ashby":
+        plain = raw.get("descriptionPlain")
+        if isinstance(plain, str) and plain.strip():
+            parts.append(plain)
+        elif isinstance(raw.get("descriptionHtml"), str):
+            parts.append(html_to_text(raw["descriptionHtml"], role_only=True))
+    return "\n".join(part for part in parts if isinstance(part, str) and part.strip())
+
+
 def _allowed(location: str, regions: list[str]) -> bool:
     # "Remote" without a country is unspecified, not a worldwide assertion.
     # Keep it for the existing requirements/verification checks.
-    if not regions or not location or re.fullmatch(r"(?:fully\s+)?remote|wfh|work from home", location, re.I):
+    if not regions or not location or _BARE_REMOTE.fullmatch(location):
         return True
     actual = _EXCLUSION_CLAUSE.sub("", location)
+    # "Anywhere in the world" is unrestricted; only "anywhere in <place>" is not.
+    actual = re.sub(r"\banywhere\s+(?:in|within|across|around)\s+the\s+(?:world|globe|planet)\b",
+                    "worldwide", actual, flags=re.I)
     # "Anywhere in Germany" is not an unrestricted "anywhere". Match the
     # named region instead. Keep the standalone remote country-code syntax
     # separate from US state suffixes such as "Indianapolis, IN".
@@ -65,8 +90,14 @@ def _drop(source: str, raw: dict, policy: LocationPrefilterCfg) -> bool:
     if source == "lever" and raw.get("categories") and not isinstance(raw["categories"], dict):
         return False
     places = [v.strip() for v in _locations(source, raw) if isinstance(v, str) and v.strip()]
-    location = ", ".join(dict.fromkeys("India" if v.upper() == "IN" else v for v in places))
-    if not _allowed(location, policy.allow_regions):
+    places = list(dict.fromkeys("India" if v.upper() == "IN" else v for v in places))
+    location = ", ".join(places)
+    # Judge each listed location separately: an exclusion clause in one
+    # ("EMEA except UK") must not swallow another listed location ("India").
+    # A bare "Remote" is unspecified; another field (e.g. Lever country "US")
+    # qualifies it, so judge only the specific places when there are any.
+    specific = [place for place in places if not _BARE_REMOTE.fullmatch(place)]
+    if not any(_allowed(place, policy.allow_regions) for place in specific or [""]):
         return True
     if not (policy.drop_onsite or policy.remote_only):
         return False
@@ -99,6 +130,11 @@ def _drop(source: str, raw: dict, policy: LocationPrefilterCfg) -> bool:
     arrangement = re.sub(r"\bremote\s+(?:sensing|control|desktop|access)\b", "", text, flags=re.I)
     if not policy.remote_only or remote_signal(arrangement):
         return False
+    if not content:
+        try:
+            content = _description(source, raw)
+        except (ValueError, AssertionError):
+            return False  # unreadable markup stays with the normalizer
     if content:
         # No native workplace flag here. Don't treat generic remote-company
         # boilerplate or a form's dropdown options as a role location.
@@ -118,7 +154,11 @@ def mark_batch(source: str, records: list[dict]) -> int | None:
         return None
     dropped = 0
     for record in records:
-        if _drop(source, record["raw"], policy):
+        try:
+            drop = _drop(source, record["raw"], policy)
+        except Exception:  # noqa: BLE001 - leave malformed rows to the normalizer
+            drop = False
+        if drop:
             # Mark the capture wrapper, never trust provider data as a decision.
             record["_prefiltered_location"] = True
             dropped += 1

@@ -42,6 +42,11 @@ def _keys(platform, url, title):
         yield platform, "title", cleaned
 
 
+def sent_marker(path: Path) -> Path:
+    """Written beside a V3 digest file after at least one channel accepted it."""
+    return path.with_suffix(".sent")
+
+
 def _saved_cards(text):
     """Read full card lines only. Never count checklist, overflow or status links."""
     if not re.match(r"^(?:🐕\s*)?jobhound\b", text, re.I):
@@ -97,8 +102,10 @@ class Evergreen:
         self.shown = defaultdict(set)
         self.known = set()
         if conn is not None:
+            # Delivery receipts are authoritative. A saved digest file may be a
+            # dry run, a full preview or a failed send, so it never counts here.
             self._receipts(conn, as_of)
-        if directory is not None:
+        elif directory is not None:
             self._files(directory, today)
 
     def _receipts(self, conn, as_of):
@@ -135,6 +142,9 @@ class Evergreen:
             try:
                 day = datetime.strptime(path.stem, "digest_%Y%m%d").date()
                 if day >= today or path.is_symlink() or not path.is_file():
+                    continue
+                # V3 keeps no receipts: count a file only once a push succeeded.
+                if not sent_marker(path).is_file():
                     continue
                 text = path.read_text(encoding="utf-8-sig")
             except (OSError, ValueError):

@@ -175,6 +175,9 @@ def _cmd_run_v3(args: argparse.Namespace) -> None:
             print(f"{name.capitalize()} not configured (.env) — no {name} push sent.")
             continue
         ok = asyncio.run(notifier.send(digest))
+        if ok:
+            from .evergreen import sent_marker
+            sent_marker(path).touch()
         print(f"{name.capitalize()} push: " + ("sent ✅" if ok else "FAILED ❌"))
 
 

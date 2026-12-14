@@ -136,6 +136,20 @@ def test_only_retained_rows_reach_normalization_and_all_raw_are_accounted(source
     ("ashby", "United States", {"secondaryLocations": [{"location": "Remote - APAC"}]}, False),
     ("ashby", "Remote, India", {"isRemote": False}, True),
     ("ashby", "Remote, India", {"isRemote": True, "title": "Non-remote analyst"}, True),
+    # Review fixes: unrestricted worldwide phrasing, per-location exclusions,
+    # and Lever/Ashby role text when no native remote flag exists.
+    ("greenhouse", "Remote - Anywhere in the World", {}, False),
+    ("arbeitnow", "Anywhere around the globe", {}, False),
+    ("ashby", "Remote - EMEA except UK", {"secondaryLocations": [{"location": "India"}]}, False),
+    ("ashby", "Remote - EMEA except UK", {}, True),
+    ("lever", "Remote - EMEA except UK", {"categories": {"location": "Remote - EMEA except UK",
+                                                         "allLocations": ["India"]}}, False),
+    ("lever", "Bengaluru", {"workplaceType": "unspecified",
+                            "descriptionPlain": "This role is fully remote across India."}, False),
+    ("lever", "Bengaluru", {"workplaceType": "unspecified"}, True),
+    ("ashby", "Bengaluru", {"isRemote": None,
+                            "descriptionHtml": "<p>This position is fully remote.</p>"}, False),
+    ("ashby", "Bengaluru", {"isRemote": None, "descriptionPlain": "Our teams value remote-first culture."}, True),
 ])
 def test_provider_authority_and_positive_alternatives(monkeypatch, source, where, extra, drop):
     configure(monkeypatch, source)
@@ -287,3 +301,14 @@ def test_same_bulk_corpus_before_after_counts_known_fit_separately_from_uncertai
                     tally[expected] += 1
         outcomes.append(tally)
     assert outcomes == [{"in": 16, "out": 20, "unknown": 4}, {"in": 16, "out": 0, "unknown": 4}]
+
+
+def test_one_malformed_row_never_aborts_the_batch(monkeypatch):
+    """Review fix: a provider row that breaks the prefilter stays for the normalizer."""
+    from jobhound.filters.location_prefilter import mark_batch
+    configure(monkeypatch, "greenhouse")
+    good = listing("greenhouse", 1, "Germany", remote=False)
+    records = [{"source": "greenhouse", "raw": None}, {"source": "greenhouse", "raw": "oops"},
+               {"source": "greenhouse", "raw": good}]
+    assert mark_batch("greenhouse", records) == 1
+    assert [r.get("_prefiltered_location", False) for r in records] == [False, False, True]

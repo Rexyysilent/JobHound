@@ -693,6 +693,19 @@ def stage_delivery_run(outbox, result, destinations, *, now, card_cap, status_ca
             cause = outbox.conn.execute('SELECT cause FROM delivery_revisions WHERE id=?',(revision,)).fetchone()[0]
             exists = outbox.conn.execute('SELECT 1 FROM delivery_intents WHERE revision=? AND channel=? AND destination=?',
                                         (revision,target.channel,target.key)).fetchone()
+            if not exists and item.canonical.canonical_id in active_ids:
+                # A presentation-only flip (checklist routing on, then off)
+                # makes a new revision with the same job facts. Never re-card
+                # what this destination already accepted with that material.
+                exists = outbox.conn.execute(
+                    '''SELECT 1 FROM delivery_baselines b
+                         JOIN delivery_revisions d ON d.id=b.revision
+                         JOIN delivery_revisions c ON c.id=?
+                        WHERE b.workspace=? AND b.profile=? AND b.subject=?
+                          AND b.channel=? AND b.destination=? AND d.material=c.material''',
+                    (revision, outbox.workspace, outbox.profile,
+                     outbox.subject(item.canonical.canonical_id), target.channel, target.key),
+                ).fetchone()
             if cause == 'policy_review' and not exists:
                 policy_changed += 1
             if exists:

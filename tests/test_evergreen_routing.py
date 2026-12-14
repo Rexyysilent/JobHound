@@ -120,9 +120,10 @@ def test_title_history_can_span_two_previously_distinct_links(store, monkeypatch
     assert present(store, batch(2, posting(OLD + "/3"))).displayed
 
 
-def test_saved_digests_are_counted_once_with_receipts_and_ignore_status_and_overflow(
+def test_saved_digest_files_never_count_when_receipts_exist(
     store, monkeypatch, tmp_path
 ):
+    """Review fix: dry-run, full-preview and failed-send files are not deliveries."""
     original = delivered(store, 0)
     text = digest.build_digest(original, include_all=True).text
     files = tmp_path / "saved"
@@ -141,7 +142,11 @@ def test_saved_digests_are_counted_once_with_receipts_and_ignore_status_and_over
     assert present(store, batch(4, posting(OLD + "/new")), digest_directory=files).displayed
     write(3, text.replace("• APPLY", "• J1 APPLY"))
     after = present(store, batch(4, posting(OLD + "/new")), digest_directory=files)
-    assert not after.displayed and after.display_counts["routed_to_join"] == 1
+    assert after.displayed and not after.display_counts.get("routed_to_join")
+    # A second real receipt, not a saved file, reaches the threshold.
+    delivered(store, 1)
+    routed = present(store, batch(4, posting(OLD + "/new")), digest_directory=files)
+    assert not routed.displayed and routed.display_counts["routed_to_join"] == 1
 
 
 def test_do_not_turn_an_active_work_step_or_a_status_into_a_signup(store, monkeypatch):
@@ -312,10 +317,12 @@ def test_two_file_only_digests_and_a_new_project_through_the_v3_entrypoint(tmp_p
         return Job(id=name, source="fixture", company="Prolific", platform_key="prolific", title=title,
                    url=OLD + "/" + name, verdict=VERDICT_SURFACED, fit_score=85)
 
+    saved_files = []
     for i in (1, 2):
         body = legacy.build_digest([listing("old" + str(i), TITLE)])
         label = (date.today() - timedelta(days=i)).strftime("%Y%m%d")
-        (tmp_path / f"digest_{label}.md").write_text(body, encoding="utf-8")
+        saved_files.append(tmp_path / f"digest_{label}.md")
+        saved_files[-1].write_text(body, encoding="utf-8")
 
     async def fake(**_):
         jobs = [listing("same", TITLE), listing("pool", "Signup").model_copy(update={"url": PAGE}),
@@ -324,8 +331,18 @@ def test_two_file_only_digests_and_a_new_project_through_the_v3_entrypoint(tmp_p
         return jobs, {"raw": 3, "deduped": 3, **counts}
 
     monkeypatch.setattr(cli, "run_pipeline", fake)
+    # Review fix: unsent files (dry run, preview, failed push) never count.
+    run.main(["run", "--engine", "v3", "--dry-run"])
+    today = tmp_path / f"digest_{date.today():%Y%m%d}.md"
+    assert OLD + "/same" in today.read_text(encoding="utf-8")
+    capsys.readouterr()
+    from jobhound.evergreen import sent_marker
+    for path in saved_files:
+        sent_marker(path).touch()
+    # A V3 dry run still marks jobs seen; start the real run from a fresh store.
+    monkeypatch.setattr("jobhound.store._DEFAULT_DB", tmp_path / "legacy-real.sqlite")
     run.main(["run", "--engine", "v3"])
-    saved = (tmp_path / f"digest_{date.today():%Y%m%d}.md").read_text(encoding="utf-8")
+    saved = today.read_text(encoding="utf-8")
     assert "join show" in saved and OLD + "/new" in saved
     assert OLD + "/same" not in saved and PAGE not in saved
     assert "skipping push" not in capsys.readouterr().out
@@ -352,3 +369,21 @@ def test_marketplace_clients_are_not_one_shared_title_pool(store, monkeypatch):
     enable(monkeypatch)
     other = posting("https://www.upwork.com/freelance-jobs/apply/~87654321002", company="Upwork")
     assert present(store, batch(2, other)).displayed
+
+
+def test_routing_on_then_off_never_recards_an_accepted_unchanged_job(store, monkeypatch):
+    """Review fix: a presentation-only flip is not a material job change."""
+    stage(store, batch(0, posting()))
+    finish(store, start(store))
+    assert len(store.delivery.inspect()) == 1
+    enable(monkeypatch, 1)
+    routed = stage(store, batch(1, posting()))["destinations"][0]
+    assert routed["counts"].get("routed_to_join") == 1 and not routed["intent_ids"]
+    monkeypatch.setattr(CONFIG._default, "evergreen_routing",
+                        Config(evergreen_routing={"enabled": False}).evergreen_routing)
+    back = stage(store, batch(2, posting()))["destinations"][0]
+    assert not back["intent_ids"] and back["counts"]["selected_cards"] == 0
+    assert len(store.delivery.inspect()) == 1
+    # A real change to the job facts is still delivered.
+    changed = stage(store, batch(3, posting(pay=25)))["destinations"][0]
+    assert changed["counts"]["selected_cards"] == 1
