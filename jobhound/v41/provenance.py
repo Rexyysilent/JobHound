@@ -225,6 +225,12 @@ def build_observations(
         # project this through ``public_url`` separately.  Unicode repair must
         # not accidentally turn the operational URL into its display form.
         original_url = _valid_unicode(redact_sensitive(_raw_url(raw), secrets))
+        if record.get("_prefiltered_location") is True:
+            observations.append(ListingObservation(
+                observation_id=observation_id, source=source, raw_payload=safe_raw,
+                original_url=original_url, resolution_state="prefiltered_location",
+            ))
+            continue
         try:
             job = normalize({"source": source, "raw": safe_raw})
         except Exception as exc:  # normalization failures are ledger entries

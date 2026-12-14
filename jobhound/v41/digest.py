@@ -7,6 +7,7 @@ from datetime import timezone
 from pathlib import Path
 
 from ..config import CONFIG
+from ..evergreen import checklist_note, routed
 from ..notify.digest import trust_badge
 from .models import ActionBand, EvaluatedJob, RunResult
 from .provenance import public_url
@@ -315,6 +316,8 @@ def _platform_key(item: EvaluatedJob) -> str | None:
 
 def _run_accounting(result: RunResult) -> str:
     counts = result.counts
+    dropped = counts.get("prefiltered_location", 0)
+    prefix = f" + prefiltered_location {dropped}" if dropped else ""
     rejects = ", ".join(
         f"{name.removeprefix('reject_').replace('_', ' ')} {counts.get(name, 0)}"
         for name in (
@@ -326,7 +329,7 @@ def _run_accounting(result: RunResult) -> str:
     return (
         f"raw {counts['raw_observations']} → normalized "
         f"{counts['normalized_observations']} + failures "
-        f"{counts['normalization_failures']} | canonical "
+        f"{counts['normalization_failures']}{prefix} | canonical "
         f"{counts['canonical_jobs']} + duplicates collapsed "
         f"{counts['duplicate_observations_collapsed']} | primary "
         f"{counts['surface_primary']}, verify {counts['surface_verify']} | "
@@ -435,7 +438,10 @@ def build_digest(
         if per_platform_cap is None
         else per_platform_cap
     )
-    suppressed = len(surfaced) - len(pool)
+    moved = sum(routed(item) for item in surfaced)
+    if moved:
+        pool = [item for item in pool if not routed(item)]
+    suppressed = len(surfaced) - len(pool) - moved
     priority_hidden = 0
     company_hidden = 0
     platform_hidden = 0
@@ -554,8 +560,10 @@ def build_digest(
         "hidden_priority_floor": priority_hidden,
         "suppressed_by_notification_policy": suppressed,
     }
+    if moved:
+        display_counts["routed_to_join"] = moved
     errors: list[str] = []
-    if display_counts["surface_total"] != sum(
+    if display_counts["surface_total"] != moved + sum(
         display_counts[key] for key in (
             "displayed", "hidden_company_cap", "hidden_platform_cap", "hidden_digest_cap",
             "hidden_priority_floor", "suppressed_by_notification_policy",
@@ -576,6 +584,8 @@ def build_digest(
         ),
         "",
     ]
+    if moved:
+        lines.extend([checklist_note(moved), ""])
     source_health_lines = _source_health_alerts(result)
     operational_alerts = _source_health_alerts(result, notify_only=True)
     if source_health_lines:
@@ -710,6 +720,9 @@ def _build_release_digest(result, *, items, include_all, top_n, per_company_cap,
             key = 'suppressed_known_state' if item.assessment.lifecycle_reason in {'known_account_block', 'application_already_submitted'} else 'suppressed_watch'
             counts[key] += 1
             continue
+        if routed(item):
+            counts['routed_to_join'] = counts.get('routed_to_join', 0) + 1
+            continue
         if not include_all and ((requested_ids is not None and item.canonical.canonical_id not in requested_ids) or (requested_ids is None and item.decision.notification_transition == 'none')):
             counts['suppressed_by_notification_policy'] += 1
             continue
@@ -733,12 +746,14 @@ def _build_release_digest(result, *, items, include_all, top_n, per_company_cap,
             band_count[band] += 1
     equation = sum(counts[key] for key in ('displayed','hidden_company_cap','hidden_platform_cap','hidden_digest_cap','hidden_priority_floor','suppressed_by_notification_policy','suppressed_watch','suppressed_known_state'))
     errors = list(result.accounting_errors)
-    if equation != len(surfaced):
+    if equation + counts.get('routed_to_join', 0) != len(surfaced):
         errors.append('presentation_accounting_equation')
     health = _source_health_alerts(result)
     lines = [f"JobHound V5 release preview — {result.metadata.as_of.date().isoformat()}", '']
     if not counts['displayed_primary']:
         lines.extend(['No new verified actions today.', ''])
+    if counts.get('routed_to_join'):
+        lines.extend([checklist_note(counts['routed_to_join']), ''])
     if health:
         lines.extend([
             'Coverage degraded/status (not evidence of job closure):',

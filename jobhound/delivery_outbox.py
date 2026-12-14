@@ -633,6 +633,8 @@ def stage_delivery_run(outbox, result, destinations, *, now, card_cap, status_ca
     if result.metadata.as_of.tzinfo is None:
         raise ValueError('aware delivery timestamp required')
     as_of = result.metadata.as_of.astimezone(timezone.utc).isoformat()
+    from .evergreen import routed
+    moved = 0
     revisions, rows, active, statuses = {}, {}, [], []
     subjects = [outbox.subject(item.canonical.canonical_id) for item in result.evaluated]
     if any(identity.startswith('coverage:') for identity in subjects):
@@ -643,8 +645,16 @@ def stage_delivery_run(outbox, result, destinations, *, now, card_cap, status_ca
         identity = item.canonical.canonical_id
         row = sanitize_payload(evaluated_row(item))
         rows[identity] = row
-        revisions[identity] = outbox.revise(identity,material_projection(row),policy,
+        material = material_projection(row)
+        if routed(item):
+            # Changing the visible destination also retires an older *unsent*
+            # card through normal revision handling, without claiming delivery.
+            material["presentation"] = "join_checklist"
+        revisions[identity] = outbox.revise(identity,material,policy,
                                            run_id=result.metadata.run_id,as_of=as_of,now=now)
+        if routed(item):
+            moved += 1
+            continue
         if item.decision.action_band.value != 'reject' and item.decision.lifecycle == 'active':
             active.append(item)
         elif (item.canonical.outcome_projection is not None and item.canonical.outcome_projection.has_action_facts()) or outbox.conn.execute(
@@ -660,6 +670,9 @@ def stage_delivery_run(outbox, result, destinations, *, now, card_cap, status_ca
         counts = {'total': len(rows), 'ineligible': len(rows)-len(active)-len(statuses),
                   'already_recorded': 0, 'policy_review': 0, 'selected_cards': 0,
                   'selected_status': 0, 'overflow_cards': 0, 'overflow_status': 0}
+        if moved:
+            counts['ineligible'] -= moved
+            counts['routed_to_join'] = moved
         cards_already = 0           # 'already_recorded' also counts status items
         available = []
         policy_changed = 0          # informational; 'policy_review' counts holds (none now)
@@ -680,6 +693,19 @@ def stage_delivery_run(outbox, result, destinations, *, now, card_cap, status_ca
             cause = outbox.conn.execute('SELECT cause FROM delivery_revisions WHERE id=?',(revision,)).fetchone()[0]
             exists = outbox.conn.execute('SELECT 1 FROM delivery_intents WHERE revision=? AND channel=? AND destination=?',
                                         (revision,target.channel,target.key)).fetchone()
+            if not exists and item.canonical.canonical_id in active_ids:
+                # A presentation-only flip (checklist routing on, then off)
+                # makes a new revision with the same job facts. Never re-card
+                # what this destination already accepted with that material.
+                exists = outbox.conn.execute(
+                    '''SELECT 1 FROM delivery_baselines b
+                         JOIN delivery_revisions d ON d.id=b.revision
+                         JOIN delivery_revisions c ON c.id=?
+                        WHERE b.workspace=? AND b.profile=? AND b.subject=?
+                          AND b.channel=? AND b.destination=? AND d.material=c.material''',
+                    (revision, outbox.workspace, outbox.profile,
+                     outbox.subject(item.canonical.canonical_id), target.channel, target.key),
+                ).fetchone()
             if cause == 'policy_review' and not exists:
                 policy_changed += 1
             if exists:

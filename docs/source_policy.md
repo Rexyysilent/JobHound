@@ -1,5 +1,54 @@
 # Source budgets and reviewed cadence evidence
 
+## Optional bulk filtering and signup routing
+
+Both features default off. Merge these keys into the existing `config.yaml`;
+keep the current source switches, page budgets and ATS slug-to-company maps.
+The rules are siblings of those maps, **not** board slugs. Remove individual
+rules or replace their YAML aliases to tune providers independently.
+
+```yaml
+sources:
+  arbeitnow:
+    location_prefilter: &remote_filter
+      remote_only: true
+      allow_regions: [worldwide, anywhere, apac, asia, india]
+      drop_onsite: true
+  ats:
+    location_prefilter:
+      greenhouse: *remote_filter
+      lever: *remote_filter
+      ashby: *remote_filter
+evergreen_routing:
+  enabled: true
+  min_prior_digests: 2
+```
+
+The prefilter runs after request/result limits, before normalization or
+hydration. It uses native locations and remote signals (including Arbeitnow's
+`remote` boolean). A bare remote location can survive for verification; it is
+not proof of eligibility. With only `drop_onsite`, missing remote evidence is
+not a rejection, but a provider's explicit not-remote flag (Arbeitnow
+`remote: false`, Ashby `isRemote: false`) counts as on-site evidence.
+"Global", "International" and "Anywhere in the world" labels count as
+`worldwide`. An unparenthesized exclusion inside one label ("EMEA except UK,
+India") is ambiguous and stays excluded; separate location fields are judged
+one by one. Region matching uses the advertised labels, not employer
+prose or inferred country-to-region mappings. Raw source totals include
+`prefiltered_location` rows. These are neither parse failures nor duplicates;
+replays honor recorded exclusions and do not retroactively filter old inputs.
+
+Exact `signup_url` matches from `platforms_to_join.yaml` and repeated pages
+move to `python run.py join show` before display caps. The threshold counts
+earlier full-card digests (saved files or successful deliveries, not attempts
+or multiple channels for one run). A known platform's URL **or** normalized
+title can identify a repeat. A new URL with a new project or language can
+still surface. Existing work steps stay distinct. Review-only pages never
+enrol anyone or rewrite the checklist; legacy V3 uses saved files and existing
+checklist rows only. No schema migration is needed.
+
+## Reviewed cadence evidence
+
 The optional `SourcePlan` is an explicit overlay for controlled expansion work.
 It does not replace configured discovery, load the watch register into a loop,
 or establish parser admission from a provider name. Each route records its

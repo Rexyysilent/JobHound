@@ -213,6 +213,9 @@ def render_job_summary(ledger, *, carded_here, card_states):
                   f"{cards['already_recorded']} already queued or sent in an earlier run"]
         lines.insert(0, f"\nCandidates this run: {cards['eligible']} matched; {', '.join(parts)}.")
         lines[1] = lines[1].lstrip('\n')
+    if counts.get("routed_to_join"):
+        from .evergreen import checklist_note
+        lines.append(checklist_note(counts["routed_to_join"]))
     # Reports staged before card accounting existed make no run-level claims.
     if overflow is None:
         if listed:

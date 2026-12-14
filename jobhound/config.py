@@ -5,6 +5,7 @@ Retuning the agent is config-only; no code edits. Loaded once into `CONFIG`.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -21,7 +22,14 @@ class RemoteOkCfg(BaseModel):
     enabled: bool = True
 
 
+class LocationPrefilterCfg(BaseModel, extra="forbid"):
+    remote_only: bool = False
+    allow_regions: list[str] = Field(default_factory=list)
+    drop_onsite: bool = False
+
+
 class ArbeitnowCfg(BaseModel):
+    location_prefilter: LocationPrefilterCfg | None = None
     enabled: bool = True
     max_pages: int = 3
 
@@ -40,6 +48,8 @@ class AdzunaCfg(BaseModel):
 
 class AtsCfg(BaseModel):
     enabled: bool = True
+    # Keep rules out of the slug -> display-name maps used to construct requests.
+    location_prefilter: dict[Literal["greenhouse", "lever", "ashby"], LocationPrefilterCfg] = Field(default_factory=dict)
     # slug -> company display name, per ATS provider
     greenhouse: dict[str, str] = Field(default_factory=dict)
     lever: dict[str, str] = Field(default_factory=dict)
@@ -235,6 +245,11 @@ class DigestCfg(BaseModel):
     join_nudges: int = 3             # unjoined platforms nudged per digest (§10)
 
 
+class EvergreenRoutingCfg(BaseModel, extra="forbid"):
+    enabled: bool = False
+    min_prior_digests: int = Field(default=2, ge=1)
+
+
 class EngineCfg(BaseModel):
     """Decision-engine rollout switch.
 
@@ -371,6 +386,7 @@ class Config(BaseModel):
     engine: EngineCfg = EngineCfg()
     v41: V41Cfg = V41Cfg()
     sources: SourcesCfg = SourcesCfg()
+    evergreen_routing: EvergreenRoutingCfg = EvergreenRoutingCfg()
     email_ingest: EmailIngestCfg = EmailIngestCfg()
     http: HttpCfg = HttpCfg()
     pay: PayCfg = PayCfg()

@@ -1029,8 +1029,9 @@ def _counts(
     evaluated: list[EvaluatedJob],
     hydration_count: int = 0,
     account_count: int = 0,
+    prefiltered: int = 0,
 ) -> tuple[dict[str, int], list[str]]:
-    normalized = observations_count - failures_count - hydration_count - account_count
+    normalized = observations_count - failures_count - hydration_count - account_count - prefiltered
     counts: dict[str, int] = {
         "raw_observations": raw_count,
         "normalized_observations": normalized,
@@ -1041,6 +1042,8 @@ def _counts(
         "account_observations": account_count,
         "assigned_job_observations": normalized + hydration_count,
     }
+    if prefiltered:
+        counts["prefiltered_location"] = prefiltered
     for item in evaluated:
         reason = item.decision.terminal_reason
         counts[reason] = counts.get(reason, 0) + 1
@@ -1055,7 +1058,7 @@ def _counts(
 
     errors: list[str] = []
     if counts["raw_observations"] != (
-        counts["normalized_observations"] + counts["normalization_failures"]
+        counts["normalized_observations"] + counts["normalization_failures"] + prefiltered
     ):
         errors.append("raw_observation_equation")
     if counts["assigned_job_observations"] != (
@@ -1146,6 +1149,7 @@ def evaluate_observations(observations, *, as_of=None, raw_count=None) -> RunRes
         len(observations), len(failures), len(canonical_jobs), evaluated,
         hydration_count=len([o for o in observations if o.origin == 'hydration']),
         account_count=len([o for o in observations if o.origin == 'account_state']),
+        prefiltered=sum(o.resolution_state == 'prefiltered_location' for o in observations),
     )
     return RunResult(
         metadata=metadata,
@@ -1174,6 +1178,7 @@ def recount_result(result: RunResult) -> None:
         result.evaluated,
         hydration_count=len([o for o in result.observations if o.origin == 'hydration']),
         account_count=len([o for o in result.observations if o.origin == 'account_state']),
+        prefiltered=sum(o.resolution_state == 'prefiltered_location' for o in result.observations),
     )
     result.accounting_ok = not result.accounting_errors
 

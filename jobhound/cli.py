@@ -108,7 +108,9 @@ def format_run_summary(counts: dict, new_count: int) -> str:
     unreconciled because rejected_location (372) and rejected_listing_quality
     (43) were omitted — 415 jobs that were accounted for all along.
     """
-    return (f"raw {counts['raw']} → deduped {counts['deduped']} | "
+    dropped = counts.get("prefiltered_location", 0)
+    note = f" (prefiltered_location {dropped})" if dropped else ""
+    return (f"raw {counts['raw']}{note} → deduped {counts['deduped']} | "
             f"surfaced {counts['surfaced']} (new {new_count}) | "
             f"rejected: scam {counts['rejected_scam']}, pay {counts['rejected_pay']}, "
             f"trust {counts['rejected_trust']}, ineligible {counts['rejected_ineligible']}, "
@@ -133,11 +135,27 @@ def _cmd_run_v3(args: argparse.Namespace) -> None:
     alerts, appendix = _maintenance(store)
     store.close()
 
+    moved = 0
+    if CONFIG.evergreen_routing.enabled:
+        from datetime import date
+        from .evergreen import Evergreen, checklist_note
+        from .notify.digest import _DATA_DIR
+        rules = Evergreen(today=date.today(), directory=_DATA_DIR)
+        # V3 has no receipt sidecar. Only route to existing checklist rows.
+        remaining = [job for job in new_surfaced if rules.route(job) not in rules.checklist]
+        moved = len(new_surfaced) - len(remaining)
+        new_surfaced = remaining
     summary = format_run_summary(counts, len(new_surfaced))
+    if moved:
+        summary += "\n" + checklist_note(moved)
 
     digest = build_digest(new_surfaced, summary=summary, top_n=CONFIG.digest.top_n_per_group,
                           alerts=alerts, appendix=appendix)
     path = write_digest_file(digest)
+    if CONFIG.evergreen_routing.enabled:
+        # The file was rewritten: an earlier run's push no longer covers it.
+        from .evergreen import sent_marker
+        sent_marker(path).unlink(missing_ok=True)
 
     print("\n" + summary)
     print(f"Digest written: {path}")
@@ -161,6 +179,9 @@ def _cmd_run_v3(args: argparse.Namespace) -> None:
             print(f"{name.capitalize()} not configured (.env) — no {name} push sent.")
             continue
         ok = asyncio.run(notifier.send(digest))
+        if ok and CONFIG.evergreen_routing.enabled:
+            from .evergreen import sent_marker
+            sent_marker(path).touch()
         print(f"{name.capitalize()} push: " + ("sent ✅" if ok else "FAILED ❌"))
 
 
@@ -294,7 +315,11 @@ def _run_v41_scoped(args: argparse.Namespace) -> None:
         result.metadata.snapshot_path = str(snapshot_path)
 
     v41_store = V41Store()
-    notifiable = v41_store.annotate_transitions(result)
+    if CONFIG.evergreen_routing.enabled:
+        from .v41 import digest as rendering
+        notifiable = v41_store.annotate_transitions(result, digest_directory=rendering._ROOT / "data")
+    else:
+        notifiable = v41_store.annotate_transitions(result)
     v41_store.annotate_source_health(result)
     durable_delivery = bool(
         CONFIG.v55.enabled
@@ -652,7 +677,7 @@ def cmd_trust_show(args: argparse.Namespace) -> None:
 # ── join checklist (§10) ────────────────────────────────────────────────────
 
 def cmd_join_show(args: argparse.Namespace) -> None:
-    from .join import load_checklist
+    from .join import load_checklist, review_pages
     items = load_checklist()
     print(f"{'platform':<16} {'status':<12} {'trust':<6} {'fit':<5} {'priority':<9} note")
     for c in items:
@@ -661,6 +686,13 @@ def cmd_join_show(args: argparse.Namespace) -> None:
               f"{c.priority:<9.2f}{warn} {c.note[:60]}")
         if c.status == "todo" and c.signup_url:
             print(f"{'':<16} {c.signup_url}")
+    if CONFIG.evergreen_routing.enabled:
+        for key, url, trust, listed in review_pages({item.key for item in items}):
+            if listed:
+                print(f"{key:<16} latest routed page (already in checklist): {url}")
+                continue
+            warn = " ⚠ low trust" if trust < 0.5 else ""
+            print(f"{key:<16} review only: repeated page, not a confirmed signup or opening.{warn} {url}".rstrip())
 
 
 def cmd_join_set(args: argparse.Namespace) -> None:
