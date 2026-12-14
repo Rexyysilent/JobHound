@@ -125,10 +125,10 @@ def _send_file(notifier, channel, text, feedback, run_id):
     from .notify.email import digest_message_id
     digest_id = digest_key("file", run_id)
     message_id = digest_message_id(digest_id)
-    sent = asyncio.run(notifier.send(text, message_id=message_id))
-    if sent:
-        feedback.email_sent(digest_id, message_id)
-    return sent
+    # Bind the Message-ID before sending: a send reported as failed may still
+    # have been accepted by SMTP, and a reply to it must resolve to this digest.
+    feedback.email_sent(digest_id, message_id)
+    return asyncio.run(notifier.send(text, message_id=message_id))
 
 
 def _cmd_run_v3(args: argparse.Namespace) -> None:

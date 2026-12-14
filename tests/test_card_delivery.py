@@ -194,3 +194,60 @@ def test_entrypoint_digest_to_reply_to_report_without_providers(
     assert "ashby: 3 -> 3 -> 3 -> 1 -> 1 -> 1 | act 33.3% | per 100 raw 33.33" in output
     assert "unexpected-private-text" not in output
     assert len(sent) == 1
+
+
+class _BrokenFeedback:
+    """A measurement store that is locked for every call."""
+
+    def __init__(self, real, *, fail):
+        self.real, self.fail, self.conn = real, set(fail), real.conn
+
+    def __getattr__(self, name):
+        if name in self.fail:
+            def locked(*args, **kwargs):
+                import sqlite3
+                raise sqlite3.OperationalError("database is locked")
+            return locked
+        return getattr(self.real, name)
+
+
+@pytest.mark.parametrize("fail", [{"show"}, {"accept"}, {"show", "accept"}])
+def test_measurement_errors_never_block_durable_delivery(store, db, fail, caplog):
+    """Review fix: a locked feedback DB must not abort prepare or receipts."""
+    from jobhound.card_feedback import CardFeedback
+    report = stage(store, jobs(), card_cap=2)
+    broken = _BrokenFeedback(CardFeedback(db), fail=fail)
+    transport = DigestTransport(store.delivery, feedback=broken)
+    envelope = transport.prepare(EMAIL, report["destinations"][0]["card_intent_ids"],
+                                 now=101, summary_run_id=report["run_id"])
+    sender = Sender()
+    assert send(transport, envelope, sender) == "accepted"
+    assert len(sender.calls) == 1
+    assert "OperationalError" in caplog.text and "locked" not in caplog.text
+    if "show" not in fail:
+        # The recovery pass sets visibility once the store is usable again.
+        assert not db.conn.execute("SELECT 1 FROM card_feedback WHERE visible").fetchone()
+        DigestTransport(store.delivery, feedback=CardFeedback(db))
+        assert db.conn.execute("SELECT count(*) FROM card_feedback WHERE visible").fetchone()[0] == 2
+
+
+def test_direct_email_binds_message_id_even_when_send_reports_failure(db):
+    """Review fix: SMTP may accept a message whose send() still returned False."""
+    import email.message
+    from jobhound.card_feedback import Card, CardFeedback, digest_key
+    from jobhound.feedback_replies import match_digest
+    from jobhound.notify.email import digest_message_id
+    from datetime import date
+    recording = CardFeedback(db)
+    digest_id = recording.show("run-x", date(2026, 2, 8), [Card("job-1", "https://jobs.example.org/1")])
+    assert digest_id == digest_key("file", "run-x")
+
+    class Failing:
+        async def send(self, text, *, message_id=None):
+            return False
+
+    assert cli._send_file(Failing(), "email", "body", recording, "run-x") is False
+    reply = email.message.EmailMessage()
+    reply["In-Reply-To"] = digest_message_id(digest_id)
+    assert match_digest(recording, reply) == digest_id
+    assert recording.label(digest_id, "a1").added == 1

@@ -162,3 +162,22 @@ def test_bad_dates_and_missing_codes_never_shift_numbers(tmp_path, db):
                     encoding="utf-8")
     with pytest.raises(SystemExit):
         cli.main(["feedback", "label", "--digest", str(path), "a1"])
+
+
+def test_card_labels_do_not_damp_later_operator_trust_feedback(db, monkeypatch):
+    """Review fix: logged card events must not count as prior trust evidence."""
+    from jobhound.card_feedback import Card, CardFeedback
+    monkeypatch.setitem(CONFIG.feedback.events, "paid_on_time", {"payment_reliability": 0.05})
+    monkeypatch.setattr(CONFIG.feedback, "card_events", {"p": "paid_on_time"})
+    recording = CardFeedback(db)
+    for run in ("run-1", "run-2"):
+        card = Card(f"job-{run}", f"https://jobs.example.org/{run}", platform="platform_x")
+        digest_id = recording.show(run, DAY, [card])
+        assert recording.label(digest_id, "p1:25").added == 1
+    logged = db.conn.execute(
+        "SELECT count(*) FROM feedback_events WHERE platform_key='platform_x' AND event='paid_on_time'"
+    ).fetchone()[0]
+    assert logged == 2
+    assert db.count_feedback("platform_x", "paid_on_time") == 0
+    db.add_feedback("paid_on_time", platform_key="platform_x", note="operator")
+    assert db.count_feedback("platform_x", "paid_on_time") == 1

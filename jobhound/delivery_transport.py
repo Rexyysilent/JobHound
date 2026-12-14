@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import Counter
 import hashlib
 import json
+import logging
 import sqlite3
 import time
 import uuid
@@ -16,6 +17,8 @@ from datetime import datetime
 from types import SimpleNamespace
 
 from .delivery_outbox import Destination, clock, transaction
+
+log = logging.getLogger(__name__)
 from .notify.receipt import DeliveryReceipt
 
 _SCHEMA = """
@@ -276,18 +279,33 @@ class DigestTransport:
                         statement = ''
                 self.conn.execute("INSERT INTO delivery_meta VALUES('transport_version','1')")
         if feedback is not None:
-            # Receipt and feedback stores are separate. Recover an interrupted
-            # visibility update (or a manual reconciliation) without resending.
-            pending = feedback.conn.execute(
-                "SELECT DISTINCT envelope_id FROM card_feedback WHERE NOT visible AND envelope_id IS NOT NULL"
-            ).fetchall()
-            for (envelope,) in pending:
-                accepted = self.conn.execute(
-                    "SELECT 1 FROM delivery_envelopes WHERE id=? AND workspace=? AND profile=? AND status='accepted'",
-                    (envelope, self.box.workspace, self.box.profile),
-                ).fetchone()
-                if accepted:
-                    feedback.accept(envelope)
+            self._measure(self._recover_visibility)
+
+    def _measure(self, call, *args, **kwargs):
+        """Card measurement is optional: an error there never blocks delivery.
+
+        An interrupted visibility update is retried by the recovery pass the
+        next time a transport opens. Only the error type is logged.
+        """
+        try:
+            return call(*args, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - any measurement failure
+            log.warning("card feedback skipped: %s", type(exc).__name__)
+            return None
+
+    def _recover_visibility(self):
+        # Receipt and feedback stores are separate. Recover an interrupted
+        # visibility update (or a manual reconciliation) without resending.
+        pending = self.feedback.conn.execute(
+            "SELECT DISTINCT envelope_id FROM card_feedback WHERE NOT visible AND envelope_id IS NOT NULL"
+        ).fetchall()
+        for (envelope,) in pending:
+            accepted = self.conn.execute(
+                "SELECT 1 FROM delivery_envelopes WHERE id=? AND workspace=? AND profile=? AND status='accepted'",
+                (envelope, self.box.workspace, self.box.profile),
+            ).fetchone()
+            if accepted:
+                self.feedback.accept(envelope)
 
     def _owned(self, envelope):
         row = self.conn.execute('SELECT * FROM delivery_envelopes WHERE id=? AND workspace=? AND profile=?',
@@ -435,8 +453,9 @@ class DigestTransport:
                 from .notify.email import digest_message_id
                 message_id = digest_message_id(f"{envelope}:0") if destination.channel == "email" else None
                 day = datetime.fromtimestamp(now, datetime.now().astimezone().tzinfo).date()
-                self.feedback.show(summary_run_id or envelope, day, cards, channel=destination.channel,
-                                   envelope_id=envelope, message_id=message_id, visible=False)
+                self._measure(self.feedback.show, summary_run_id or envelope, day, cards,
+                              channel=destination.channel, envelope_id=envelope,
+                              message_id=message_id, visible=False)
             return envelope
 
     def inspect(self, envelope):
@@ -590,7 +609,7 @@ class DigestTransport:
                 raise ValueError('stale receipt; reconcile with evidence')
             self._settle_part(envelope,part,receipt,now)
         if self.feedback is not None and self._owned(envelope)["status"] == "accepted":
-            self.feedback.accept(envelope)
+            self._measure(self.feedback.accept, envelope)
 
     def reconcile_part(self, envelope, ordinal, outcome, *, reviewed, evidence, now):
         if reviewed is not True or outcome not in {'accepted','not_sent'}:
@@ -603,7 +622,7 @@ class DigestTransport:
                 raise ValueError('part does not need receipt reconciliation')
             self._settle_part(envelope,part,receipt,clock(now))
         if self.feedback is not None and self._owned(envelope)["status"] == "accepted":
-            self.feedback.accept(envelope)
+            self._measure(self.feedback.accept, envelope)
 
     def abandon(self, envelope, *, reviewed, evidence, now):
         """Explicitly stop an incomplete digest. No baseline or automatic replacement."""

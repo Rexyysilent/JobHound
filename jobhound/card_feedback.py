@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from .config import CONFIG
 from .delivery_outbox import transaction
-from .store import Store
+from .store import CARD_LABEL_NOTE, Store
 from .v41.provenance import public_url
 
 _REASONS = {"location", "pay", "skill", "seniority", "language", "scam", "dupe", "other"}
@@ -213,7 +213,7 @@ class CardFeedback:
                     # evidence or a mutation of the operator's trust registry.
                     self.store.add_feedback(event, platform_key=card["platform_key"],
                                             job_id=card["job_key"], amount=label.amount,
-                                            note="card label", commit=False)
+                                            note=CARD_LABEL_NOTE, commit=False)
             if uid:
                 self.store.mark_email_uid(uid, commit=False)
         return result

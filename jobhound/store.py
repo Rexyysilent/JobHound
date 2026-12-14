@@ -68,6 +68,9 @@ _V2_COLUMNS = {
 }
 
 
+CARD_LABEL_NOTE = "[card label]"  # feedback_events rows logged from digest card labels
+
+
 class Store:
     def __init__(self, db_path: Path | str | None = None):
         from .run_context import deny_review_side_effect
@@ -149,10 +152,15 @@ class Store:
             self.conn.commit()
 
     def count_feedback(self, platform_key: str, event: str) -> int:
-        """Prior occurrences of this (platform, event) — drives diminishing positives."""
+        """Prior occurrences of this (platform, event) — drives diminishing positives.
+
+        Digest card labels are logged for measurement only and must not damp a
+        later operator-entered trust delta, so they are excluded here.
+        """
         cur = self.conn.execute(
-            "SELECT COUNT(*) FROM feedback_events WHERE platform_key = ? AND event = ?",
-            (platform_key, event),
+            "SELECT COUNT(*) FROM feedback_events WHERE platform_key = ? AND event = ? "
+            "AND note IS NOT ?",
+            (platform_key, event, CARD_LABEL_NOTE),
         )
         return cur.fetchone()[0]
 
